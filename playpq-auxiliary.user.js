@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.57
+// @version      1.0.16.58
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -65,7 +65,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.57</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.58</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -104,7 +104,7 @@ try {
     const panel=root.querySelector('#pq-plus-panel');
     const title=root.querySelector('#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.57'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.58'; title.style.fontSize=''; }
     root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -8111,7 +8111,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.57</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.58</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
@@ -10293,17 +10293,40 @@ try {
     try{ const v=GM_getValue('playpq-aux-mvp-auto',null); if(v&&Array.isArray(v.targets)&&v.fallback?.mapId) mvpAuto={enabled:v.enabled===true,targets:v.targets.filter(t=>t?.boss&&t?.mapId&&t?.map),fallback:v.fallback}; }catch{}
     const saveMvpAuto=()=>{ try{GM_setValue('playpq-aux-mvp-auto',mvpAuto);}catch{} };
     const setMvpAutoStatus=t=>{ if(mvpAutoStatusEl) mvpAutoStatusEl.textContent=t; };
-    function renderMvpAutoList(){
+    async function renderMvpAutoList(){
       if(!mvpAutoListEl) return;
       const summary=mvpAutoListEl.querySelector('summary');
       summary.textContent='已選首領輪替地圖（'+mvpAuto.targets.length+'）';
       const body=mvpAutoListEl.querySelector('div'); body.replaceChildren();
       if(!mvpAuto.targets.length){ body.append(node('small','尚未勾選首領')); return; }
+      body.append(node('small','讀取掛機地圖怪物資料…'));
+      let pack;
+      try{ pack=await loadLootPack(); }catch{ body.replaceChildren(node('small','怪物資料載入失敗')); return; }
+      if(!mvpAutoListEl.isConnected) return;
+      body.replaceChildren();
+      const zh={neutral:'無',water:'水',earth:'地',fire:'火',wind:'風',poison:'毒',holy:'聖',dark:'暗',ghost:'念',undead:'不死',formless:'無形',demon:'惡魔',animal:'動物',plant:'植物',insect:'昆蟲',fish:'魚貝',angel:'天使',dragon:'龍族',human:'人形',small:'小型',medium:'中型',large:'大型'};
+      const tr=v=>zh[String(v||'').toLowerCase()]||v||'-';
       for(const t of mvpAuto.targets){
-        const row=node('div'); row.style.cssText='display:flex;gap:8px;align-items:center;justify-content:space-between';
-        row.append(node('span',t.boss+' · '+t.map));
-        const link=node('a','怪物與屬性'); link.href='https://playpq.com/info/database?type=maps&id='+encodeURIComponent(t.mapId); link.target='_blank'; link.rel='noopener';
-        row.append(link); body.append(row);
+        body.append(node('div',t.boss+' · '+t.map));
+        const map=pack.maps.get(t.mapId);
+        if(!map){ body.append(node('small','找不到地圖資料')); continue; }
+        const table=document.createElement('table');
+        table.style.cssText='width:100%;border-collapse:collapse;font-size:11px;white-space:nowrap';
+        const head=document.createElement('tr');
+        for(const h of ['怪物','Lv','HP','屬性','種族','體型','行為','數量']){ const th=node('th',h); th.style.cssText='text-align:left;padding:2px 4px;border-bottom:1px solid var(--roi-edge,#b4c0da)'; head.append(th); }
+        table.append(head);
+        const spawns=[...(map.spawns||[]).map(x=>({...x})),...(map.timed||[]).map(x=>({...x,timed:true}))];
+        for(const spawn of spawns){
+          const mon=pack.monsters.get(spawn.monsterId); if(!mon) continue;
+          const element=mon.element?.type||mon.element||mon.elementType||mon.attribute;
+          const elementLv=mon.element?.level||mon.elementLevel||mon.attributeLevel||'';
+          const aggressive=mon.aggressive??mon.isAggressive??mon.hostile??mon.behavior;
+          const trEl=document.createElement('tr');
+          const values=[mon.name,mon.lv??mon.level??'-',Number(mon.hp||0).toLocaleString(),tr(element)+elementLv,tr(mon.race),tr(mon.size),aggressive===true||aggressive==='aggressive'||aggressive==='主動'?'主動':'被動',spawn.count+(spawn.timed?'（定時）':'')];
+          for(const v of values){ const td=node('td',String(v)); td.style.cssText='padding:2px 4px;border-bottom:1px solid var(--roi-edge-soft,#d5dcea)'; trEl.append(td); }
+          table.append(trEl);
+        }
+        const wrap=node('div'); wrap.style.cssText='overflow:auto;margin:4px 0 8px'; wrap.append(table); body.append(wrap);
       }
     }
     let refreshTimer;
