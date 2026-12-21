@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.52
+// @version      1.0.16.53
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -28,7 +28,7 @@ try {
     zenyStart: new Map(),
     zenyNow: new Map(),
     error: '',
-    minimized: false, kills:0, bexp:0, jexp:0, preset:'', settingsOpen:false, auxOpen:false, allocOpen:false, tab:'overview', dropOpen:false, dropWin:false, dropWinW:340, dropWinH:520, dropResult:'', loot:new Map(), drops:[], dropsMap:'', dropsLoading:false, dropCat:'全部', searchCat:'items', keepCraftResult:'', usefulNames:null, classifySnapshot:null, craftQ:'', craftResult:'', searchQ:'', searchResult:'', packIndex:null, rebirth:0, custom:{STR:1,AGI:1,VIT:1,INT:1,DEX:1,LUK:1}, customName:'自訂配點', customOpen:false,
+    minimized: false, kills:0, bexp:0, jexp:0, preset:'', settingsOpen:false, auxOpen:false, allocOpen:false, tab:'overview', dropOpen:false, dropWin:false, dropWinW:340, dropWinH:520, dropResult:'', loot:new Map(), drops:[], dropsMap:'', dropsLoading:false, dropCat:'全部', searchCat:'items', keepCraftResult:'', mapClassifyEnabled:false, mapClassifyMode:'sell', mapClassifyStatus:'', mapClassifyPending:'', usefulNames:null, classifySnapshot:null, craftQ:'', craftResult:'', searchQ:'', searchResult:'', packIndex:null, rebirth:0, custom:{STR:1,AGI:1,VIT:1,INT:1,DEX:1,LUK:1}, customName:'自訂配點', customOpen:false,
   };
 
   function todayKey() {
@@ -65,7 +65,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.52</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.53</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -104,7 +104,7 @@ try {
     const panel=root.querySelector('#pq-plus-panel');
     const title=root.querySelector('#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.52'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.53'; title.style.fontSize=''; }
     root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -175,6 +175,7 @@ try {
   const statCost=v=>{ let c=0; for(let x=1;x<v;x++) c+=Math.floor((x-1)/10)+2; return c; };
   const presetCost=rows=>{ const peak={}; for(const [stat,val] of rows) peak[stat]=Math.max(peak[stat]||1,val); return Object.values(peak).reduce((sum,v)=>sum+statCost(v),0); };
   try { state.rebirth=Math.max(0,Math.min(20,Number(GM_getValue('playpq-aux-rebirth',0))||0)); } catch {}
+  try { const mc=GM_getValue('playpq-aux-map-classify',{}); state.mapClassifyEnabled=mc?.enabled===true; state.mapClassifyMode=mc?.mode==='store'?'store':'sell'; } catch {}
   const budget=()=>1273+20*state.rebirth;
   function adjustedRows(name){
     if(!PRESETS[name]) return null;
@@ -551,12 +552,28 @@ try {
       if(res) res.innerHTML=`已刪除非本圖掉落 ${removed} 項，保留 ${kept} 項。未保存，按套用設定才生效。${removedNames.length?'<br>刪除清單：'+removedNames.map(n=>esc(n)).join('、'):''}`;
     }catch(e){ if(res) res.textContent='刪除失敗：'+(e?.message||e); }
   }
+  let mapClassifyRunning=false;
+  async function tryRunMapClassify(){
+    if(!state.mapClassifyEnabled||!state.mapClassifyPending||mapClassifyRunning) return;
+    const addRadio=[...document.querySelectorAll('input[type="radio"]')].find(r=>!inAux(r)&&((r.closest('label')?.textContent||'').includes('加上背包與本圖掉落')));
+    if(!addRadio){ state.mapClassifyStatus='已換圖，開啟道具設定後自動執行'; return; }
+    mapClassifyRunning=true;
+    try{
+      if(addRadio.checked){
+        const configured=[...document.querySelectorAll('input[type="radio"]')].find(r=>!inAux(r)&&((r.closest('label')?.textContent||'').trim()==='已設定的'));
+        if(configured){ configured.click(); await sleep(250); }
+      }
+      if(!addRadio.checked){ addRadio.click(); await sleep(400); }
+      state.classifySnapshot=null;
+      await autoClassifyItems(state.mapClassifyMode==='store');
+      state.mapClassifyStatus=`已換圖自動執行：加上背包與本圖掉落 → ${state.mapClassifyMode==='store'?'雜物存倉':'自動篩選賣物'}，請按套用設定`;
+      state.mapClassifyPending='';
+    }catch(e){ state.mapClassifyStatus='換圖自動執行失敗：'+(e?.message||e); }
+    finally{ mapClassifyRunning=false; render(); }
+  }
   function injectKeepCraftUI(){
     if(document.querySelector('#pq-keep-craft-injected')) return;
-    const anchor=[...document.querySelectorAll('label,div,span')].find(e=>!inAux(e)&&!dropWin.contains(e)&&e.childElementCount<=2&&(e.textContent||'').trim()==='隨地圖自動設定');
-    let box=anchor;
-    if(box){ for(let i=0;i<6&&box;i++){ if((box.textContent||'').includes('只設定本圖掉落中尚未設定的道具')) break; box=box.parentElement; } }
-    if(!box||!box.parentElement) box=document.querySelector('[role="group"][aria-label="道具設定的複製與匯出匯入"]');
+    const box=document.querySelector('[role="group"][aria-label="道具設定的複製與匯出匯入"]');
     if(!box||!box.parentElement) return;
     const el=document.createElement('div');
     el.id='pq-keep-craft-injected';
@@ -572,7 +589,7 @@ try {
       <button id="pq-junk-store" type="button">雜物存倉</button>
 </div>
       <div id="pq-prune-result" style="color:var(--roi-muted,#5b6b8c);margin-top:4px"></div><div id="pq-keep-craft-injected-result" style="color:var(--roi-muted,#5b6b8c);margin-top:4px">${state.keepCraftResult||''}</div>`;
-    if(anchor) box.parentElement.insertBefore(el,box.nextSibling); else box.appendChild(el);
+    box.parentElement.insertBefore(el,box.nextSibling);
     const sample=[...document.querySelectorAll('button')].find(b=>!el.contains(b)&&!inAux(b)&&(b.textContent||'').trim()==='複製');
     if(sample) for(const b of el.querySelectorAll('button')) b.className=sample.className;
     el.querySelector('#pq-prune-nonmap').onclick=pruneNonMapItems;
@@ -621,6 +638,7 @@ try {
       }catch(e){}
       listEl.innerHTML=[...names].map(n=>`<span data-pq-goto="${esc(n)}" style="cursor:pointer;color:var(--roi-info,#165587);text-decoration:underline">${esc(n)}</span>`).join('、')||'清單裡沒有';
     };
+    tryRunMapClassify();
   }
   let lastCharKey='';
   setInterval(()=>{
@@ -729,6 +747,12 @@ try {
       <div>
       <div class="pq-row"><span>目前角色</span><b>${esc(state.activeName || '讀取中…')}</b></div>
       <div class="pq-row"><span>地圖</span><span>${esc(mapName(state.activeMap))}</span></div>
+      <div class="pq-row"><label style="display:flex;align-items:center;gap:6px"><input id="pq-map-classify" type="checkbox" ${state.mapClassifyEnabled?'checked':''}> 隨地圖自動設定</label>
+      <select id="pq-map-classify-mode" style="padding:4px;border-radius:6px;background:var(--roi-inset,#f4f6fa);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-edge,#b4c0da)">
+        <option value="sell" ${state.mapClassifyMode==='sell'?'selected':''}>自動篩選賣物</option>
+        <option value="store" ${state.mapClassifyMode==='store'?'selected':''}>雜物存倉</option>
+      </select></div>
+      ${state.mapClassifyStatus?`<div class="pq-dim">${esc(state.mapClassifyStatus)}</div>`:''}
       <div class="pq-row"><span>同帳號掛機</span><span>${state.characters.length ? `${running}/${state.characters.length} 隻` : '讀取中…'}</span></div>
       <div class="pq-row"><span>本次開啟</span><span><span id="pq-clock">${mins} 分鐘</span> <button id="pq-stats-reset" type="button">歸零重計</button></span></div>
       <div class="pq-sec">目前角色即時（讀戰鬥訊息）</div>
@@ -779,6 +803,9 @@ try {
     for(const btn of body.querySelectorAll('[data-pq-tab]')) btn.onclick=()=>{ state.tab=btn.dataset.pqTab; render(); };
     const resetBtn=body.querySelector('#pq-stats-reset');
     if(resetBtn) resetBtn.onclick=()=>{ state.bexp=0; state.jexp=0; state.kills=0; startedAt=Date.now(); statsReady=false; updateRealtime(); };
+    const saveMapClassify=()=>{ try{GM_setValue('playpq-aux-map-classify',{enabled:state.mapClassifyEnabled,mode:state.mapClassifyMode});}catch{} };
+    body.querySelector('#pq-map-classify').onchange=e=>{ state.mapClassifyEnabled=e.target.checked; state.mapClassifyPending=''; state.mapClassifyStatus=state.mapClassifyEnabled?'已開啟，換圖後自動執行加上背包與本圖掉落':'已關閉'; saveMapClassify(); render(); };
+    body.querySelector('#pq-map-classify-mode').onchange=e=>{ state.mapClassifyMode=e.target.value==='store'?'store':'sell'; saveMapClassify(); };
     body.querySelector('#pq-drop-win-toggle').onclick=()=>{ state.dropWin=!state.dropWin; render(); if(state.dropWin){ if(state.dropsMap!==state.activeMap) state.loadDrops?.(false);
       if(!state.usefulNames) loadPackIndex().then(({items,recipes})=>{
         const mats=new Set(recipes.flatMap(r=>r.mats.map(m=>items.get(m.itemId)?.name).filter(Boolean)));
@@ -942,6 +969,7 @@ try {
     state.activeName = ch.name || d.name || state.activeName;
     const prevMap=state.activeMap;
     state.activeMap = d.snapshot.mapName || d.snapshot.mapId || state.activeMap;
+    if(state.mapClassifyEnabled&&prevMap&&state.activeMap&&prevMap!==state.activeMap){ state.mapClassifyPending=state.activeMap; state.mapClassifyStatus='已換圖，準備自動執行'; setTimeout(tryRunMapClassify,600); }
     if (Number.isFinite(ch.zeny) && state.activeId) {
       if (!state.zenyStart.has(state.activeId)) state.zenyStart.set(state.activeId, ch.zeny);
       state.zenyNow.set(state.activeId, ch.zeny);
@@ -3999,7 +4027,6 @@ try {
     return loot;
   }
 
-  const lootSyncPanels = new WeakMap();
   const lootItemGroupSelector = '[role="group"][aria-label="道具設定的複製與匯出匯入"]';
   const lootOpenKoreSelector = '[role="tablist"][aria-label="OpenKore 設定檔"]';
   const monsterSyncPanels = new WeakMap();
@@ -4230,155 +4257,6 @@ try {
     const itemGroup = document.querySelector(lootItemGroupSelector);
     const openKore = document.querySelector(lootOpenKoreSelector);
     const lootAnchor = openKore ?? itemGroup;
-    if (lootAnchor && !lootSyncPanels.has(lootAnchor)) {
-      const box = document.createElement('div');
-      box.className = 'roi-toolbar roi-loot-panel';
-      box.dataset.roiSettingsTools = '';
-      const status = document.createElement('span');
-      status.className = 'roi-status';
-      status.setAttribute('role', 'status');
-      const setStatus = (text, tone = '') => {
-        status.textContent = text;
-        if (tone) status.dataset.state = tone;
-        else delete status.dataset.state;
-      };
-      const isDraft = (x) => typeof x?.update === 'function' && x.draft && x.snap?.character;
-      const getProps = () => {
-        // OpenKore 切離道具頁時會卸載面板，設定容器仍持有這一版草稿的道具區 props。
-        const section = readOpenKoreSection(openKore, '道具設定', isDraft);
-        const group = openKore ? document.querySelector(lootItemGroupSelector) : lootAnchor;
-        const p = section || (group && getCommittedProps(group, isDraft));
-        if (!p) throw Error('無法讀取設定草稿');
-        return p;
-      };
-      const settingsKey = 'roi-loot-category-map-v1';
-      const selects = new Map(), counters = new Map();
-      const auto = element('input');
-      auto.type = 'checkbox';
-      auto.dataset.roiLootAuto = '';
-      auto.disabled = true;
-      const autoLabel = element('label', '隨地圖自動設定 ');
-      autoLabel.style.gridColumn = '1 / -1';
-      autoLabel.prepend(auto);
-      box.append(autoLabel);
-      let boundCharacter = null, preferences = null, lastAutoKey = null, request = 0;
-      const characterKey = (p) => String(p.snap.character.id ?? p.snap.character.name);
-      const getPreferences = (key) => {
-        const all = readValidatedSetting(settingsKey, validateCategoryProfiles, {});
-        const saved = isPlainRecord(all) && isPlainRecord(all[key]) ? all[key] : null;
-        const legacy = GM_getValue('roi-loot-auto-map', 'off');
-        const legacyMode = lootModes.includes(legacy) ? legacy : 'off';
-        const modes = Object.fromEntries(Object.keys(lootCategoryLabels).map((cat) => [
-          cat, saved && Object.hasOwn(lootCategoryModes, saved.modes?.[cat]) ? saved.modes[cat] : legacyMode
-        ]));
-        return { enabled: saved ? saved.enabled === true : legacyMode !== 'off', modes };
-      };
-      const bindCharacter = (p) => {
-        const key = characterKey(p);
-        auto.disabled = false;
-        if (boundCharacter === key) return;
-        boundCharacter = key;
-        preferences = getPreferences(key);
-        auto.checked = preferences.enabled;
-        for (const [cat, select] of selects) select.value = preferences.modes[cat];
-        for (const counter of counters.values()) counter.textContent = '—';
-        lastAutoKey = null;
-        request++;
-      };
-      const saveSettings = (prefs) => {
-        const all = readValidatedSetting(settingsKey, salvageCategoryProfiles, {});
-        const next = isPlainRecord(all) ? { ...all } : {};
-        next[boundCharacter] = prefs;
-        GM_setValue(settingsKey, validateCategoryProfiles(next));
-        preferences = prefs;
-        lastAutoKey = null;
-        request++;
-      };
-      const sync = async (before) => {
-        let pendingKey = null, token = null;
-        try {
-          const id = boundCharacter, mapId = before.draft.lockMap;
-          const modes = { ...preferences.modes };
-          pendingKey = JSON.stringify([id, mapId, modes]);
-          if (!preferences.enabled || !mapId || pendingKey === lastAutoKey) return;
-          token = ++request;
-          lastAutoKey = pendingKey;
-          setStatus('讀取本圖掉落…');
-          const pack = await loadLootPack();
-          if (token !== request || !lootAnchor.isConnected) return;
-          const current = getProps();
-          if (characterKey(current) !== id || current.draft.lockMap !== mapId) {
-            lastAutoKey = null;
-            return;
-          }
-          const loot = getMapLoot(pack, mapId);
-          const result = buildCategoryLootPatch(current.draft, loot, pack, modes);
-          if (result.added) current.update(result.patch);
-          for (const [cat, count] of Object.entries(result.counts)) counters.get(cat).textContent = count + ' 種';
-          const summary = `新增 ${result.added} 種，保留既有設定 ${result.preserved} 種`;
-          const storageNote = result.patch.autoStorage?.enabled === false ? '（回城存倉目前關閉）' : '';
-          setStatus(result.added ? summary + '，請按「套用設定」' + storageNote : summary, 'ok');
-        } catch (error) {
-          if (token !== null && (token !== request || !lootAnchor.isConnected)) return;
-          if (error instanceof FiberTraversalTimeout && pendingKey === lastAutoKey) lastAutoKey = null;
-          setStatus('⚠️ ' + error.message, 'error');
-        }
-      };
-      for (const [cat, label] of Object.entries(lootCategoryLabels)) {
-        const select = element('select');
-        select.className = 'xp-input roi-select';
-        select.style.cssText = 'width:100%;min-width:0;max-width:100%';
-        select.setAttribute('aria-label', label + '自動設定');
-        for (const [value, text] of Object.entries(lootCategoryModes)) {
-          const option = element('option', text); option.value = value; select.append(option);
-        }
-        const counter = element('span', '—');
-        counter.className = 'roi-pill';
-        counters.set(cat, counter); selects.set(cat, select);
-        const categoryLabel = element('label', label);
-        select.id = 'roi-loot-category-' + cat;
-        categoryLabel.htmlFor = select.id;
-        box.append(categoryLabel, select, counter);
-        select.onchange = () => {
-          try {
-            const p = getProps();
-            if (characterKey(p) !== boundCharacter) { bindCharacter(p); return; }
-            saveSettings({ ...preferences, modes: { ...preferences.modes, [cat]: select.value } });
-            if (preferences.enabled) void sync(p);
-          } catch (error) {
-            select.value = preferences.modes[cat];
-            setStatus('⚠️ ' + error.message, 'error');
-          }
-        };
-      }
-      auto.onchange = () => {
-        try {
-          const p = getProps();
-          if (characterKey(p) !== boundCharacter) { bindCharacter(p); return; }
-          saveSettings({ ...preferences, enabled: auto.checked });
-          if (preferences.enabled) void sync(p);
-          else setStatus('已關閉自動設定');
-        } catch (error) {
-          auto.checked = preferences?.enabled === true;
-          setStatus('⚠️ ' + error.message, 'error');
-        }
-      };
-      const note = element('span', '只設定本圖掉落中尚未設定的道具。', 'grid-column:1 / -1;color:var(--roi-muted)');
-      status.style.gridColumn = '1 / -1';
-      box.append(note, status);
-      const tick = (group) => {
-        if (group && box.parentElement !== group) group.append(box);
-        try {
-          const p = getProps();
-          bindCharacter(p);
-          if (preferences.enabled) void sync(p);
-        } catch (error) {
-          if (!(error instanceof FiberTraversalTimeout)) auto.disabled = true;
-        }
-      };
-      lootSyncPanels.set(lootAnchor, tick);
-    }
-
     const monsterSelects = document.querySelectorAll(monsterSelectSelector);
     for (const select of monsterSelects) markLocalMonsterNames(select);
     // 分圖覆寫也會掛載同款編輯器，其怪物清單屬於覆寫範圍。
@@ -4502,8 +4380,7 @@ try {
     if (monAnchor && !monsterSyncPanels.has(monAnchor)) {
       monsterSyncPanels.set(monAnchor, createMonsterSyncPanel(monAnchor, openKore));
     }
-    // 怪物自動同步也會更新同一份草稿，等原生提交這次變動後再補道具。
-    if (monsterSyncPanels.get(monAnchor)?.(monHost) !== 'updated') lootSyncPanels.get(lootAnchor)?.(itemGroup);
+    monsterSyncPanels.get(monAnchor)?.(monHost);
   }
   // 地圖由遊戲的 mapRotation 執行。助手只編輯當前角色尚未套用的草稿。
   const routeSelect = 'select[aria-label="加入輪替的地圖"]';
@@ -7781,11 +7658,6 @@ try {
     if ((updateLocalListings(p) || opening || changed || historyChanged) && mktView) renderMkt();
   }
 
-  function currentLootAutoControl() {
-    const controls = [...document.querySelectorAll('[data-roi-loot-auto]')].filter(visible);
-    return controls.length === 1 && !controls[0].disabled ? controls[0] : null;
-  }
-
   const hudViewOptions = { full: '完整', compact: '精簡' };
   const hudColumnOptions = { auto: '自動', one: '單欄', two: '雙欄' };
   const hudViewKey = 'roi-hud-layout-v1';
@@ -7910,10 +7782,6 @@ try {
       priceThreshold.value = priceOptions.threshold;
     }
     pane.querySelector('#c-rare-sync').checked = rareAutoMap;
-    const loot = currentLootAutoControl();
-    const lootSwitch = pane.querySelector('#c-loot-sync');
-    lootSwitch.checked = Boolean(loot?.checked);
-    if (lootSwitch.disabled !== !loot) lootSwitch.disabled = !loot;
     pane.querySelector('#c-market-min').checked = mktPanel.querySelector('#roi-mkt-min').checked;
     const cartPosition = pane.querySelector('#c-market-cart-position');
     const position = state.mktCartBottom ? 'bottom' : 'top';
@@ -8243,7 +8111,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.52</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.53</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
@@ -8522,11 +8390,7 @@ try {
 </details>
           <details class="ro-box roi-disclosure" data-ro-section="idle"><summary>掛機與怪物控制</summary><small data-ro-idle-owner></small>
             <label><input type="checkbox" id="c-rare-sync"> 隨地圖同步必撿稀有掉落</label>
-            <label title="請先開啟該角色的道具與補給"><input type="checkbox" id="c-loot-sync"> 本角隨地圖自動設定戰利品（道具與補給開啟時）</label>
-          <label>消耗品 <select data-ro-mirror="#roi-loot-category-consumable"></select></label>
-            <label>裝備 <select data-ro-mirror="#roi-loot-category-equipment"></select></label>
-            <label>卡片 <select data-ro-mirror="#roi-loot-category-card"></select></label>
-            <label>其他 <select data-ro-mirror="#roi-loot-category-other"></select></label>
+            <small>隨地圖自動設定在輔助總覽勾選，換圖後自動執行加上背包與本圖掉落，再依選擇自動篩選賣物或雜物存倉。</small>
             <label>本角怪物同步 <select data-ro-mirror="[data-roi-mon-mode]"></select></label>
 </details>
           <details class="ro-box roi-disclosure" data-ro-section="refine"><summary>背包與精煉</summary>
@@ -8721,10 +8585,6 @@ try {
         finally { input.value = priceOptions.threshold; }
       });
       bindSetting('c-rare-sync', (input) => setRareAutoMap(input.checked));
-      bindSetting('c-loot-sync', (input) => {
-        const control = currentLootAutoControl();
-        if (control && control.checked !== input.checked) control.click();
-      });
       settings.querySelector('#c-market-cart-position').onchange = ({ target }) => setSellerLayout(target.value === 'bottom');
       bindSetting('c-market-min', (input) => {
         mktPanel.querySelector('#roi-mkt-min').checked = input.checked;
@@ -12039,10 +11899,7 @@ try {
     ensureHUD(); updateHUD();
     // 面板增減交給路由。只有已掛載的設定需要核對沒有 DOM 變化的遊戲草稿。
     if (rareKnownRoots.size && Date.now() - lastRouterAt > 1200) readFiberForUi(refreshRareHelper);
-    if (mountedLootAnchor?.isConnected) {
-      const group = mountedLootAnchor.matches(lootItemGroupSelector) ? mountedLootAnchor : document.querySelector(lootItemGroupSelector);
-      lootSyncPanels.get(mountedLootAnchor)?.(group);
-    } else mountedLootAnchor = null;
+    if (!mountedLootAnchor?.isConnected) mountedLootAnchor = null;
   }, TIMING.hudRefresh);
   setInterval(pollChars, charPollInterval);
 })();
