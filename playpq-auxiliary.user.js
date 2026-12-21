@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.45
+// @version      1.0.16.46
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -65,7 +65,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.45</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.46</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -104,7 +104,7 @@ try {
     const panel=root.querySelector('#pq-plus-panel');
     const title=root.querySelector('#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.45'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.46'; title.style.fontSize=''; }
     root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -285,8 +285,9 @@ try {
     }
     for(const [id,name,lv] of [[1195,'飛行魔書',59],[1275,'愛麗絲女僕',62]])
       if(!monsters.has(id)) monsters.set(id,{id,name,lv,hp:0,atkMin:0,atkMax:0,baseExp:0,jobExp:0,drops:[]});
-    for(const m of text.matchAll(/\{id:`([^`]+)`,name:`([^`]*)`,type:`[^`]+`,spawns:\[([^\]]*)\]/g)){
+    for(const m of text.matchAll(/\{id:`([^`]+)`,name:`([^`]*)`,type:`[^`]+`,spawns:\[([^\]]*)\](?:(?:(?!\},\{id:`)[\s\S])*?timed:\[([^\]]*)\])?/g)){
       const spawns=[...m[3].matchAll(/monsterId:(\d+),count:(\d+)/g)].map(x=>({monsterId:Number(x[1]),count:Number(x[2])}));
+      if(m[4]) for(const x of m[4].matchAll(/monsterId:(\d+),count:(\d+)/g)) spawns.push({monsterId:Number(x[1]),count:Number(x[2]),timed:true});
       if(spawns.length) maps.push({id:m[1],name:m[2],spawns});
     }
     const recipes=[];
@@ -340,7 +341,7 @@ try {
         const hits=maps.filter(mp=>match(mp.name,mp.id)).slice(0,10);
         html=hits.map(mp=>{
           const rows=mp.spawns.map(sp=>{ const mon=monsters.get(sp.monsterId);
-            return `<div class="pq-row"><span data-pq-jump="${esc(mon?mon.name:'')}" data-pq-jumpcat="monsters" style="cursor:pointer;color:var(--roi-info,#165587);text-decoration:underline">${esc(mon?mon.name:'#'+sp.monsterId)}${mon?' Lv'+mon.lv:''}</span><span>${sp.count} 隻</span></div>`; }).join('');
+            return `<div class="pq-row"><span data-pq-jump="${esc(mon?mon.name:'')}" data-pq-jumpcat="monsters" style="cursor:pointer;color:var(--roi-info,#165587);text-decoration:underline">${esc(mon?mon.name:'#'+sp.monsterId)}${mon?' Lv'+mon.lv:''}</span><span>${sp.count} 隻${sp.timed?'（定時）':''}</span></div>`; }).join('');
           return `<div class="pq-sec">${esc(mp.name)}（${esc(mp.id)}）</div>${rows}`;
         }).join('');
       }
@@ -8218,7 +8219,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.45</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.46</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
