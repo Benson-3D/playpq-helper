@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.56
+// @version      1.0.16.57
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -65,7 +65,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.56</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.57</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -104,7 +104,7 @@ try {
     const panel=root.querySelector('#pq-plus-panel');
     const title=root.querySelector('#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.56'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.57'; title.style.fontSize=''; }
     root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -8111,7 +8111,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.56</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.57</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
@@ -10289,10 +10289,23 @@ try {
     document.body.append(panel);
     let route, positionPanel, meta, filterButtons, searchInput, mergeSwitch, results, portraits;
     let travelStatus, travelCancel, travelResults, activeFilter = 'all', searchQuery = '';
-    let mvpAuto={enabled:false,targets:[],fallback:{map:'朱諾 諾可羅德 1樓',mapId:'mag_dun01'}}, mvpAutoStatusEl=null, mvpAutoBusy=false, mvpAutoLast='', mvpAutoDraftDone='';
+    let mvpAuto={enabled:false,targets:[],fallback:{map:'朱諾 諾可羅德 1樓',mapId:'mag_dun01'}}, mvpAutoStatusEl=null, mvpAutoListEl=null, mvpAutoBusy=false, mvpAutoLast='', mvpAutoDraftDone='';
     try{ const v=GM_getValue('playpq-aux-mvp-auto',null); if(v&&Array.isArray(v.targets)&&v.fallback?.mapId) mvpAuto={enabled:v.enabled===true,targets:v.targets.filter(t=>t?.boss&&t?.mapId&&t?.map),fallback:v.fallback}; }catch{}
     const saveMvpAuto=()=>{ try{GM_setValue('playpq-aux-mvp-auto',mvpAuto);}catch{} };
     const setMvpAutoStatus=t=>{ if(mvpAutoStatusEl) mvpAutoStatusEl.textContent=t; };
+    function renderMvpAutoList(){
+      if(!mvpAutoListEl) return;
+      const summary=mvpAutoListEl.querySelector('summary');
+      summary.textContent='已選首領輪替地圖（'+mvpAuto.targets.length+'）';
+      const body=mvpAutoListEl.querySelector('div'); body.replaceChildren();
+      if(!mvpAuto.targets.length){ body.append(node('small','尚未勾選首領')); return; }
+      for(const t of mvpAuto.targets){
+        const row=node('div'); row.style.cssText='display:flex;gap:8px;align-items:center;justify-content:space-between';
+        row.append(node('span',t.boss+' · '+t.map));
+        const link=node('a','怪物與屬性'); link.href='https://playpq.com/info/database?type=maps&id='+encodeURIComponent(t.mapId); link.target='_blank'; link.rel='noopener';
+        row.append(link); body.append(row);
+      }
+    }
     let refreshTimer;
     function closeRadar(returnFocus = false) {
       if (!isRadarOpen()) return;
@@ -10434,7 +10447,12 @@ try {
       mvpAutoStatusEl=node('small',mvpAuto.enabled?'已開啟，依下方勾選首領判斷':'未開啟；在首領地圖旁勾選要輪替的首領');
       autoEnable.onchange=()=>{ mvpAuto.enabled=autoEnable.checked; mvpAutoLast=''; saveMvpAuto(); setMvpAutoStatus(mvpAuto.enabled?'已開啟，30秒內檢查首領狀態':'已關閉'); if(mvpAuto.enabled) setTimeout(mvpAutoTick,500); };
       fallbackSelect.onchange=()=>{ mvpAuto.fallback={mapId:fallbackSelect.value,map:fallbackMaps.get(fallbackSelect.value)||fallbackSelect.value}; mvpAutoLast=''; saveMvpAuto(); };
-      autoSection.append(autoLabel,fallbackSelect,mvpAutoStatusEl);
+      const fallbackGo=node('button','▶ 全隊移到待機地圖'); fallbackGo.type='button';
+      fallbackGo.onclick=()=>{ ensureRadar(); void chooseMap(mvpAuto.fallback.map,mvpAuto.fallback.mapId); };
+      mvpAutoListEl=document.createElement('details');
+      mvpAutoListEl.append(node('summary'),node('div'));
+      autoSection.append(autoLabel,fallbackSelect,fallbackGo,mvpAutoListEl,mvpAutoStatusEl);
+      renderMvpAutoList();
       panel.append(header, toolbar, autoSection, results, travel, footer);
       refresh.onclick = () => { void refreshServerRecords(true); render(); };
       positionPanel = draggable(panel, header);
@@ -10991,7 +11009,7 @@ try {
             const autoCheck=document.createElement('input'); autoCheck.type='checkbox';
             autoCheck.checked=mvpAuto.targets.some(t=>t.boss===name&&t.mapId===id);
             autoCheck.title='加入首領自動輪替';
-            autoCheck.onchange=()=>{ mvpAuto.targets=mvpAuto.targets.filter(t=>!(t.boss===name&&t.mapId===id)); if(autoCheck.checked) mvpAuto.targets.push({boss:name,map,mapId:id}); mvpAutoLast=''; saveMvpAuto(); setMvpAutoStatus('已選 '+mvpAuto.targets.length+' 隻首領'); };
+            autoCheck.onchange=()=>{ mvpAuto.targets=mvpAuto.targets.filter(t=>!(t.boss===name&&t.mapId===id)); if(autoCheck.checked) mvpAuto.targets.push({boss:name,map,mapId:id}); mvpAutoLast=''; saveMvpAuto(); renderMvpAutoList(); setMvpAutoStatus('已選 '+mvpAuto.targets.length+' 隻首領'); };
             const autoLabel=document.createElement('label'); autoLabel.title='加入首領自動輪替'; autoLabel.append(autoCheck,'輪替');
             top.append(place, route.mapButton(id), autoLabel, node('span', intervalText, 'interval-tag'));
             row.append(top);
