@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.63
+// @version      1.0.16.64
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -65,7 +65,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.63</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.64</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -104,7 +104,7 @@ try {
     const panel=root.querySelector('#pq-plus-panel');
     const title=root.querySelector('#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.63'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.64'; title.style.fontSize=''; }
     root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -8111,7 +8111,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.63</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.64</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
@@ -11194,7 +11194,14 @@ try {
       setMvpAutoStatus(ready?`${ready.boss}${ready.state==='window'?'重生時段中':'已過預估時段'} → ${ready.map}`:`首領均未到重生時段，待機 ${dest.map}${next?'；下一個 '+next.boss+' 約 '+formatDuration(next.sortTime-now)+'後':''}`);
       if(ready) mvpAutoDraftDone='';
       const current=String(state.activeMap||'');
-      const already=current===dest.mapId||current===dest.map||mvpAutoLast===dest.mapId;
+      let already=current===dest.mapId||current===dest.map||mvpAutoLast===dest.mapId;
+      if(!already&&positiveId(state.activeCharId)){
+        try{
+          const view=await partyApiJson('/api/characters/'+Number(state.activeCharId)+'/party');
+          const own=(view?.party?.members||[]).filter(m=>state.myCharIds.has(Number(m.id)));
+          if(own.length&&own.every(m=>m.mapId===dest.mapId&&m.running)) already=true;
+        }catch{}
+      }
       if(already&&ready) return;
       if(already&&!ready&&mvpAutoDraftDone===dest.mapId) return;
       if(!already&&mvpAutoMovedAt&&now-mvpAutoMovedAt<300000){ setMvpAutoStatus('剛換圖不久，5分鐘內不重複換圖'); return; }
