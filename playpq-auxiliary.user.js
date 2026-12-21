@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.49
+// @version      1.0.16.50
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -65,7 +65,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.49</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.50</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -104,7 +104,7 @@ try {
     const panel=root.querySelector('#pq-plus-panel');
     const title=root.querySelector('#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.49'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.50'; title.style.fontSize=''; }
     root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -265,11 +265,15 @@ try {
 
   async function loadPackIndex(){
     if(state.packIndex) return state.packIndex;
-    const url=[...document.querySelectorAll('link[href*="pack-"],script[src*="pack-"]')].map(e=>e.href||e.src)[0]
-      || performance.getEntriesByType('resource').map(r=>r.name).find(u=>u.includes('/assets/pack-'));
-    if(!url) throw new Error('找不到遊戲資料檔');
-    const text=await (await fetch(url)).text();
+    const urls=[...new Set([
+      ...[...document.querySelectorAll('link[href*="pack-"],script[src*="pack-"]')].map(e=>e.href||e.src),
+      ...performance.getEntriesByType('resource').map(r=>r.name).filter(u=>u.includes('/assets/pack-'))
+    ].filter(Boolean))];
+    if(!urls.length) throw new Error('找不到遊戲資料檔');
+    const texts=await Promise.all(urls.map(async u=>{ try{ return await (await fetch(u)).text(); }catch{ return ''; } }));
     const items=new Map(), monsters=new Map(), maps=[];
+    const recipes=[], pets=new Map(), boxes=new Map(), shops=new Map();
+    for(const text of texts){
     for(const m of text.matchAll(/\{id:(\d+),key:`([^`]*)`,name:`([^`]*)`,weight:([\d.]+),buy:([\d.eE+-]+),sell:([\d.eE+-]+),desc:`([^`]*)`([\s\S]*?)\}/g)){
       const rest=m[8]||'';
       const cat=(rest.match(/category:`([^`]*)`/)||[])[1]||'';
@@ -292,7 +296,6 @@ try {
       if(m[4]) for(const x of m[4].matchAll(/monsterId:(\d+),count:(\d+)/g)) spawns.push({monsterId:Number(x[1]),count:Number(x[2]),timed:true});
       if(spawns.length) maps.push({id:m[1],name:m[2],spawns});
     }
-    const recipes=[];
     for(const m of text.matchAll(/\{id:`[^`]+`,town:`([^`]+)`,from:`[^`]*`,out:(\d+),mats:\[([^\]]*)\](?:,keep:\[[^\]]*\])?,zeny:([\d.eE+-]+)\}/g)){
       const mats=[...m[3].matchAll(/itemId:(\d+),qty:(\d+)/g)].map(x=>({itemId:Number(x[1]),qty:Number(x[2])}));
       recipes.push({kind:'工匠製作',town:m[1],out:Number(m[2]),mats,zeny:Number(m[4])});
@@ -305,15 +308,15 @@ try {
       for(const x of m[2].matchAll(/itemId:(\d+),qty:([\d.eE+-]+)/g))
         recipes.push({kind:'箭矢製作',town:'',out:Number(x[1]),outQty:Number(x[2]),mats:[{itemId:Number(m[1]),qty:1}],zeny:0});
     }
-    const pets=new Map();
     for(const m of text.matchAll(/\{mob:(\d+),name:`([^`]*)`,gen:\d+,tame:(\d+),egg:(\d+)[\s\S]*?captureRate:([\d.eE+-]+)/g))
       pets.set(Number(m[4]),{mob:Number(m[1]),name:m[2],tame:Number(m[3]),capture:Number(m[5])/100});
-    const boxes=new Map(), shops=new Map();
     for(const m of text.matchAll(/\{id:(\d+),key:`[^`]*`,name:`([^`]*)`(?:(?!\},\{id:)[\s\S])*?effect:\{box:\{group:`[^`]*`,items:\[([^\]]*)\]/g))
       for(const x of m[3].matchAll(/itemId:(\d+),weight:([\d.eE+-]+)/g)){ const a=boxes.get(Number(x[1]))||[]; a.push({name:m[2],weight:Number(x[2])}); boxes.set(Number(x[1]),a); }
     for(const m of text.matchAll(/\{id:`[^`]*`,town:`([^`]*)`,name:`([^`]*)`,items:\[([^\]]*)\]\}/g))
       for(const x of m[3].matchAll(/itemId:(\d+),price:([\d.eE+-]+)/g)){ const a=shops.get(Number(x[1]))||[]; a.push({town:m[1],name:m[2],price:Number(x[2])}); shops.set(Number(x[1]),a); }
-    state.packIndex={items,monsters,maps,recipes,pets,boxes,shops};
+    }
+    const uniq=a=>[...new Map(a.map(x=>[JSON.stringify(x),x])).values()];
+    state.packIndex={items,monsters,maps:uniq(maps),recipes:uniq(recipes),pets,boxes:new Map([...boxes].map(([k,v])=>[k,uniq(v)])),shops:new Map([...shops].map(([k,v])=>[k,uniq(v)]))};
     return state.packIndex;
   }
   async function searchItem(){
@@ -386,7 +389,7 @@ try {
     const matNames=new Set(recipes.flatMap(r=>r.mats.map(m=>items.get(m.itemId)?.name).filter(Boolean)));
     for(const n of ['植物梗','毒魔菇芽孢','空瓶','空試管','酒精']) matNames.add(n);
     const byName=new Map([...items.values()].map(i=>[i.name,i]));
-    const sellNames=[], storeNames=[]; let skipped=0, unknown=0;
+    const sellNames=[], storeNames=[]; let skipped=0; const unknownNames=[];
     const rows=new Set();
     for(const radio of document.querySelectorAll('input[type="radio"]')){
       if(inAux(radio)||dropWin.contains(radio)) continue;
@@ -396,8 +399,9 @@ try {
     }
     for(const row of rows){
       const aria=[...row.querySelectorAll('input[type="radio"]')].map(r=>r.getAttribute('aria-label')||'').find(a=>a.endsWith(' 回城賣')||a.endsWith(' 存倉')||a.endsWith(' 不處理'))||''; const head=aria.replace(/ (回城賣|存倉|不處理)$/,'')||((row.textContent||'').trim().split('身上')[0].trim().split(/\s+/).pop()||'');
-      const item=byName.get(head)||[...byName.values()].filter(i=>head.replace(/\s*\[\d+\]/g,'').startsWith(i.name.replace(/\s*\[\d+\]$/,''))).sort((a,b)=>b.name.length-a.name.length)[0];
-      if(!item){ unknown++; continue; }
+      const cleanHead=head.replace(/\s*\[\d+\]/g,'').trim();
+      const item=byName.get(head)||byName.get(cleanHead)||[...byName.values()].filter(i=>{const n=i.name.replace(/\s*\[\d+\]$/,''); return cleanHead.startsWith(n)||cleanHead.endsWith(n)||cleanHead.includes(n);}).sort((a,b)=>b.name.length-a.name.length)[0];
+      if(!item){ unknownNames.push(head||'(空白)'); continue; }
       if(((item.category==='ammo'||item.category==='consumable')||/藥水|回復/.test(item.name))&&!matNames.has(item.name)){ skipped++; continue; }
       const useful=matNames.has(item.name)||item.pet||['equipment','card','consumable'].includes(item.category)||item.atk||item.def||item.equipLv||/卡片|寵物/.test(item.name);
       const want=(useful||storeJunk)?'存倉':'賣';
@@ -408,7 +412,7 @@ try {
         row.dataset.pqItemName=head; }
     }
     const link=n=>`<span data-pq-goto="${esc(n)}" style="cursor:pointer;color:var(--roi-info,#165587);text-decoration:underline">${esc(n)}</span>`;
-    state.keepCraftResult=`自動分辨完成：雜物改賣 ${sellNames.length} 項${sellNames.length?'（'+sellNames.map(link).join('、')+'）':''}；改存倉 ${storeNames.length} 項${storeNames.length?'（'+storeNames.map(link).join('、')+'）':''}；略過補給 ${skipped} 項、查不到 ${unknown} 項。未保存，確認後按套用設定。`;
+    state.keepCraftResult=`自動分辨完成：雜物改賣 ${sellNames.length} 項${sellNames.length?'（'+sellNames.map(link).join('、')+'）':''}；改存倉 ${storeNames.length} 項${storeNames.length?'（'+storeNames.map(link).join('、')+'）':''}；略過補給 ${skipped} 項、查不到 ${unknownNames.length} 項${unknownNames.length?'（'+unknownNames.map(link).join('、')+'）':''}。未保存，確認後按套用設定。`;
     const injected=document.querySelector('#pq-keep-craft-injected-result');
     if(injected){ injected.innerHTML=state.keepCraftResult; }
     render();
@@ -8233,7 +8237,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.49</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.50</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
