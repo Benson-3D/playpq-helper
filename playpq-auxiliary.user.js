@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.46
+// @version      1.0.16.47
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -65,7 +65,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.46</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.47</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -104,7 +104,7 @@ try {
     const panel=root.querySelector('#pq-plus-panel');
     const title=root.querySelector('#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.46'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.47'; title.style.fontSize=''; }
     root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -279,8 +279,9 @@ try {
       const cardSlots=(rest.match(/cardSlots:(\d+)/)||[])[1];
       items.set(Number(m[1]),{id:Number(m[1]),key:m[2],name:m[3],weight:Number(m[4]),buy:Number(m[5]),sell:Number(m[6]),desc:m[7],category:cat,atk,def,equipLv,cardSlots:cardSlots==null?undefined:Number(cardSlots),pet:/petTame|petGear|petEgg/.test(rest)});
     }
-    for(const m of text.matchAll(/\{id:(\d+),key:`[A-Z0-9_]+`,name:`([^`]*)`,(?:aliases:\[[^\]]*\],)?lv:(\d+),hp:(\d+),atk:(?:\[(\d+),(\d+)\]|(\d+))[\s\S]*?baseExp:(\d+),jobExp:(\d+),drops:\[([^\]]*)\]/g)){
+    for(const m of text.matchAll(/\{id:(\d+),key:`[A-Z0-9_]+`,name:`([^`]*)`,(?:aliases:\[[^\]]*\],)?lv:(\d+),hp:(\d+),atk:(?:\[(\d+),(\d+)\]|(\d+))[\s\S]*?baseExp:(\d+),jobExp:(\d+),drops:\[([^\]]*)\](?:,card:\{itemId:(\d+),rate:([\d.eE+-]+)\})?/g)){
       const drops=[...m[10].matchAll(/itemId:(\d+),rate:([\d.eE+-]+)/g)].map(d=>({itemId:Number(d[1]),rate:Number(d[2])/100}));
+      if(m[11]) drops.push({itemId:Number(m[11]),rate:Number(m[12])/100});
       monsters.set(Number(m[1]),{id:Number(m[1]),name:m[2],lv:Number(m[3]),hp:Number(m[4]),atkMin:Number(m[5]||m[7]),atkMax:Number(m[6]||m[7]),baseExp:Number(m[8]),jobExp:Number(m[9]),drops});
     }
     for(const [id,name,lv] of [[1195,'飛行魔書',59],[1275,'愛麗絲女僕',62]])
@@ -303,14 +304,17 @@ try {
       for(const x of m[2].matchAll(/itemId:(\d+),qty:([\d.eE+-]+)/g))
         recipes.push({kind:'箭矢製作',town:'',out:Number(x[1]),outQty:Number(x[2]),mats:[{itemId:Number(m[1]),qty:1}],zeny:0});
     }
-    state.packIndex={items,monsters,maps,recipes};
+    const pets=new Map();
+    for(const m of text.matchAll(/\{mob:(\d+),name:`([^`]*)`,gen:\d+,tame:(\d+),egg:(\d+)[\s\S]*?captureRate:([\d.eE+-]+)/g))
+      pets.set(Number(m[4]),{mob:Number(m[1]),name:m[2],tame:Number(m[3]),capture:Number(m[5])/100});
+    state.packIndex={items,monsters,maps,recipes,pets};
     return state.packIndex;
   }
   async function searchItem(){
     const q=state.searchQ.trim(); if(!q) return;
     state.searchResult='<div class="pq-dim">查詢中…第一次需載入遊戲資料。</div>'; render();
     try{
-      const {items,monsters,maps}=await loadPackIndex();
+      const {items,monsters,maps,pets}=await loadPackIndex();
       const match=(name,id,key='')=>name.includes(q)||String(id)===q||key.toLowerCase().includes(q.toLowerCase());
       let html='';
       if(state.searchCat==='items'||state.searchCat==='equipment'){
@@ -318,7 +322,9 @@ try {
         html=hits.map(item=>{
           const sources=[...monsters.values()].flatMap(mon=>mon.drops.filter(d=>d.itemId===item.id).map(d=>({mon,rate:d.rate})))
             .sort((a,b)=>b.rate-a.rate);
-          const rows=sources.map(({mon,rate})=>{
+          const pet=pets&&pets.get(item.id);
+          const petRow=pet?`<div class="pq-row"><span>用${esc(items.get(pet.tame)?.name||'#'+pet.tame)}馴服${esc(pet.name)}（捕捉率${pet.capture}%），馴服道具由${esc(pet.name)}掉落</span></div>`:'';
+          const rows=petRow+sources.map(({mon,rate})=>{
             const where=maps.filter(mp=>mp.spawns.some(sp=>sp.monsterId===mon.id))
               .map(mp=>`${mp.name}（${mp.spawns.find(sp=>sp.monsterId===mon.id).count}隻）`).join('、')||'地圖未知';
             return `<div class="pq-row"><span><span data-pq-jump="${esc(mon.name)}" data-pq-jumpcat="monsters" style="cursor:pointer;color:var(--roi-info,#165587);text-decoration:underline">${esc(mon.name)}</span> Lv${mon.lv}<br><span class="pq-dim">${esc(where)}</span></span><b>${rate}%</b></div>`;
@@ -8219,7 +8225,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.46</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.47</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
