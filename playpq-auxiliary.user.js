@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.61
+// @version      1.0.16.62
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -65,7 +65,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.61</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.62</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -104,7 +104,7 @@ try {
     const panel=root.querySelector('#pq-plus-panel');
     const title=root.querySelector('#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.61'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.62'; title.style.fontSize=''; }
     root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -8111,7 +8111,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.61</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.62</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
@@ -10475,7 +10475,7 @@ try {
       mvpAutoListEl=document.createElement('details');
       mvpAutoListEl.append(node('summary'),node('div'));
       const stuckCheck=document.createElement('input'); stuckCheck.type='checkbox'; stuckCheck.checked=mvpAuto.stuckEnabled;
-      const stuckLabel=document.createElement('label'); stuckLabel.append(stuckCheck,' 隊員卡住救援：狀態沒變化超過 ');
+      const stuckLabel=document.createElement('label'); stuckLabel.append(stuckCheck,' 隊員卡住救援：整隊移動時其他人已停止、他還沒停超過 ');
       const stuckSelect=document.createElement('select');
       stuckSelect.append(new Option('10秒','10'),new Option('15秒','15')); stuckSelect.value=String(mvpAuto.stuckSeconds);
       stuckLabel.append(stuckSelect,' 就切過去按回儲存點');
@@ -11244,10 +11244,16 @@ try {
       if(!mvpAuto.stuckEnabled||stuckBusy||document.hidden||!positiveId(state.activeCharId)) return;
       try{
         const view=await partyApiJson('/api/characters/'+Number(state.activeCharId)+'/party');
-        const members=view?.party?.members||[];
+        const members=(view?.party?.members||[]).filter(m=>state.myCharIds.has(Number(m.id)));
+        const stopped=members.filter(m=>!m.running).length;
+        const mapCounts=new Map();
+        for(const m of members) mapCounts.set(m.mapId,(mapCounts.get(m.mapId)||0)+1);
+        const majority=[...mapCounts].sort((a,b)=>b[1]-a[1])[0];
+        if(stopped<3&&(!majority||majority[1]<3)) return;
         const now=Date.now();
         for(const m of members){
-          if(!state.myCharIds.has(Number(m.id))||!m.running) continue;
+          const leftBehind=majority&&majority[1]>=3&&m.mapId!==majority[0];
+          if(!m.running||(stopped<3&&!leftBehind)) { stuckTrack.delete(Number(m.id)); continue; }
           const sig=JSON.stringify(m);
           const prev=stuckTrack.get(Number(m.id));
           if(!prev||prev.sig!==sig){ stuckTrack.set(Number(m.id),{sig,since:now}); continue; }
