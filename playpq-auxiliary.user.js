@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.60
+// @version      1.0.16.61
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -65,7 +65,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.60</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.61</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -104,7 +104,7 @@ try {
     const panel=root.querySelector('#pq-plus-panel');
     const title=root.querySelector('#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.60'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.61'; title.style.fontSize=''; }
     root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -8111,7 +8111,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.60</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.61</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
@@ -10289,8 +10289,8 @@ try {
     document.body.append(panel);
     let route, positionPanel, meta, filterButtons, searchInput, mergeSwitch, results, portraits;
     let travelStatus, travelCancel, travelResults, activeFilter = 'all', searchQuery = '';
-    let mvpAuto={enabled:false,targets:[],fallback:{map:'朱諾 諾可羅德 1樓',mapId:'mag_dun01'}}, mvpAutoStatusEl=null, mvpAutoListEl=null, mvpAutoBusy=false, mvpAutoLast='', mvpAutoDraftDone='';
-    try{ const v=GM_getValue('playpq-aux-mvp-auto',null); if(v&&Array.isArray(v.targets)&&v.fallback?.mapId) mvpAuto={enabled:v.enabled===true,targets:v.targets.filter(t=>t?.boss&&t?.mapId&&t?.map),fallback:v.fallback}; }catch{}
+    let mvpAuto={enabled:false,targets:[],fallback:{map:'朱諾 諾可羅德 1樓',mapId:'mag_dun01'},stuckEnabled:false,stuckSeconds:15}, mvpAutoStatusEl=null, mvpAutoListEl=null, mvpAutoBusy=false, mvpAutoLast='', mvpAutoDraftDone='';
+    try{ const v=GM_getValue('playpq-aux-mvp-auto',null); if(v&&Array.isArray(v.targets)&&v.fallback?.mapId) mvpAuto={enabled:v.enabled===true,targets:v.targets.filter(t=>t?.boss&&t?.mapId&&t?.map),fallback:v.fallback,stuckEnabled:v.stuckEnabled===true,stuckSeconds:v.stuckSeconds===10?10:15}; }catch{}
     const saveMvpAuto=()=>{ try{GM_setValue('playpq-aux-mvp-auto',mvpAuto);}catch{} };
     const setMvpAutoStatus=t=>{ if(mvpAutoStatusEl) mvpAutoStatusEl.textContent=t; };
     async function renderMvpAutoList(){
@@ -10474,7 +10474,14 @@ try {
       fallbackGo.onclick=()=>{ ensureRadar(); void chooseMap(mvpAuto.fallback.map,mvpAuto.fallback.mapId); };
       mvpAutoListEl=document.createElement('details');
       mvpAutoListEl.append(node('summary'),node('div'));
-      autoSection.append(autoLabel,fallbackSelect,fallbackGo,mvpAutoListEl,mvpAutoStatusEl);
+      const stuckCheck=document.createElement('input'); stuckCheck.type='checkbox'; stuckCheck.checked=mvpAuto.stuckEnabled;
+      const stuckLabel=document.createElement('label'); stuckLabel.append(stuckCheck,' 隊員卡住救援：狀態沒變化超過 ');
+      const stuckSelect=document.createElement('select');
+      stuckSelect.append(new Option('10秒','10'),new Option('15秒','15')); stuckSelect.value=String(mvpAuto.stuckSeconds);
+      stuckLabel.append(stuckSelect,' 就切過去按回儲存點');
+      stuckCheck.onchange=()=>{ mvpAuto.stuckEnabled=stuckCheck.checked; saveMvpAuto(); setMvpAutoStatus(stuckCheck.checked?'卡住救援已開啟':'卡住救援已關閉'); };
+      stuckSelect.onchange=()=>{ mvpAuto.stuckSeconds=Number(stuckSelect.value); saveMvpAuto(); };
+      autoSection.append(autoLabel,fallbackSelect,fallbackGo,stuckLabel,mvpAutoListEl,mvpAutoStatusEl);
       renderMvpAutoList();
       panel.append(header, toolbar, autoSection, results, travel, footer);
       refresh.onclick = () => { void refreshServerRecords(true); render(); };
@@ -11203,6 +11210,52 @@ try {
     }
     captureBackground();
     window.setInterval(() => { if (!document.hidden) captureBackground(); }, TIMING.mvpBackground);
+    const stuckTrack=new Map(), stuckCooldown=new Map(); let stuckBusy=false;
+    async function rescueStuck(member){
+      if(stuckBusy) return; stuckBusy=true;
+      try{
+        setMvpAutoStatus(member.name+' 狀態超過 '+mvpAuto.stuckSeconds+' 秒沒變化，切換過去回儲存點');
+        if(Number(state.activeCharId)!==Number(member.id)){
+          const menu=[...document.querySelectorAll('button')].filter(visible).find(b=>clean(b.textContent)==='分身');
+          if(menu) menu.click();
+          await sleep(500);
+          const row=[...document.querySelectorAll('li,tr,div')].filter(visible).find(el=>el.textContent.includes(member.name)&&[...el.querySelectorAll('button')].some(b=>clean(b.textContent)==='切換'));
+          const btn=row&&[...row.querySelectorAll('button')].find(b=>clean(b.textContent)==='切換');
+          if(!btn) throw Error('找不到 '+member.name+' 的切換按鈕');
+          btn.click();
+          for(let i=0;i<20&&Number(state.activeCharId)!==Number(member.id);i++) await sleep(500);
+          if(Number(state.activeCharId)!==Number(member.id)) throw Error('切換到 '+member.name+' 逾時');
+        }
+        const consoleBtn=[...document.querySelectorAll('button')].filter(visible).find(b=>clean(b.textContent)==='主控台');
+        if(consoleBtn) consoleBtn.click();
+        await sleep(500);
+        const back=[...document.querySelectorAll('button')].filter(visible).find(b=>clean(b.textContent)==='回儲存點');
+        if(!back) throw Error('找不到回儲存點按鈕');
+        back.click();
+        await sleep(500);
+        const confirm=[...document.querySelectorAll('button')].filter(visible).find(b=>['確定','確認','回儲存點'].includes(clean(b.textContent))&&b!==back);
+        if(confirm) confirm.click();
+        stuckCooldown.set(Number(member.id),Date.now()+300000);
+        setMvpAutoStatus('已切到 '+member.name+' 並按回儲存點');
+      }catch(e){ setMvpAutoStatus('卡住救援失敗：'+(e?.message||e)); stuckCooldown.set(Number(member.id),Date.now()+60000); }
+      finally{ stuckBusy=false; }
+    }
+    async function stuckTick(){
+      if(!mvpAuto.stuckEnabled||stuckBusy||document.hidden||!positiveId(state.activeCharId)) return;
+      try{
+        const view=await partyApiJson('/api/characters/'+Number(state.activeCharId)+'/party');
+        const members=view?.party?.members||[];
+        const now=Date.now();
+        for(const m of members){
+          if(!state.myCharIds.has(Number(m.id))||!m.running) continue;
+          const sig=JSON.stringify(m);
+          const prev=stuckTrack.get(Number(m.id));
+          if(!prev||prev.sig!==sig){ stuckTrack.set(Number(m.id),{sig,since:now}); continue; }
+          if(now-prev.since>=mvpAuto.stuckSeconds*1000&&(stuckCooldown.get(Number(m.id))||0)<now){ await rescueStuck(m); break; }
+        }
+      }catch{}
+    }
+    window.setInterval(stuckTick,5000);
     window.setInterval(mvpAutoTick,30000);
     setTimeout(mvpAutoTick,5000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) captureBackground(); });
