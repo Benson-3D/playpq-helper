@@ -1,7 +1,7 @@
-// ==UserScript==
+﻿// ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.16.66
+// @version      1.0.19.10
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -14,11 +14,50 @@
 // @grant        GM_notification
 // ==/UserScript==
 
+// ===== 共用層：兩模組共用的工具函數與資料（只定義一次）=====
+const PQ = (() => {
+  const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  // 在任何模組攔截 fetch 之前保留原始版本；背景輪詢走這裡，才不會被當成玩家切換角色。
+  const nativeFetch = page.fetch.bind(page);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmt = n => Number.isFinite(n) ? Math.round(n).toLocaleString('zh-TW') : '-';
+  const nonAsciiRx = /[^\x20-\x7E]/;
+  const clean = (s) => {
+    const str = String(s || '');
+    if (!str) return '';
+    return (nonAsciiRx.test(str) ? str.normalize('NFKC') : str).replace(/\s+/g, ' ').trim();
+  };
+  const visible = (el) => Boolean(el && el.isConnected && !el.closest('[hidden],[inert],[aria-hidden="true"]') && el.getClientRects().length > 0);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const element = (tag, content, style) => {
+    const node = document.createElement(tag);
+    if (content != null) node.textContent = content;
+    if (style) node.style.cssText = style;
+    return node;
+  };
+  const SLOTS_RAW = {
+    1: '1119,1123,1146,1148,1157,1160,1175,1222,1245,1252,1255,1270,1306,1357,1360,1371,1376,1377,1387,1417,1420,1421,1422,1457,1463,1476,1513,1517,1524,1535,1552,1558,1561,1610,1618,1620,1629,1713,1714,1721,1730,1731,1732,1733,1737,1741,1809,1811,1815,1908,1909,1911,1957,1958,1960,1973,2000,2005,2102,2104,2106,2108,2113,2114,2115,2116,2123,2124,2125,2133,2138,2209,2217,2221,2225,2227,2229,2231,2233,2302,2304,2306,2308,2310,2311,2313,2315,2317,2318,2319,2320,2322,2324,2326,2329,2331,2333,2336,2340,2342,2345,2353,2355,2357,2364,2365,2366,2367,2402,2404,2406,2412,2416,2420,2421,2422,2424,2440,2502,2504,2506,2512,2513,2514,2515,2521,2524,2527,2528,2530,2531,2607,2621,2622,2624,2625,2626,2627,2628,2701,2702,2703,2716,2718,5093,5108,5119,5120,5123,5125,5141,5160,5162,5169,5171,5173,5174,5177,5243,5398,5399,13003,13008,13012,13015,13017,13404,13421,18539,1268,1483,1647,2131,2202,2374,2375,2433,2532,13028',
+    2: '1110,1113,1120,1122,1126,1128,1147,1151,1154,1158,1162,1176,1210,1213,1216,1219,1226,1246,1250,1253,1284,1285,1311,1354,1358,1361,1375,1451,1454,1458,1460,1464,1507,1510,1514,1519,1551,1560,1564,1572,1573,1604,1607,1611,1622,1646,1707,1710,1715,1716,1723,1745,1803,1805,1810,1812,1903,1905,1952,1954,1972,13004,13013,13034,13405,16000,16001,1271,1565,1624,1740,1926,1979,13039,13047',
+    3: '1101,1104,1107,1111,1114,1116,1125,1127,1152,1155,1189,1201,1204,1207,1211,1214,1217,1220,1251,1301,1351,1355,1401,1404,1407,1452,1455,1461,1501,1504,1508,1511,1520,1544,1550,1601,1605,1608,1701,1704,1708,1711,1801,1806,1818,1819,1820,1821,1901,1904,1906,1925,1950,13011,13027,1736,1825,13046',
+    4: '1105,1108,1117,1202,1205,1208,1264,1302,1352,1402,1405,1408,1502,1505,1602,1702,1705,1802,1822,1951,13035'
+  };
+  const SLOTS_MAP = new Map();
+  for (const [s, ids] of Object.entries(SLOTS_RAW)) ids.split(',').forEach((id) => SLOTS_MAP.set(Number(id), Number(s)));
+  const gmGet = (key, fallback) => { try { return GM_getValue(key, fallback); } catch { return fallback; } };
+  const gmSet = (key, value) => { try { GM_setValue(key, value); } catch {} };
+  const qs = (root, sel) => root.querySelector(sel);
+  const qsa = (root, sel) => root.querySelectorAll(sel);
+  const legendOf = (el) => el ? [...el.children].find((c) => c.tagName === 'LEGEND') : undefined;
+  const setTone = (el, tone, text) => { if (!el) return; el.dataset.tone = tone; el.textContent = text; };
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  return { page, nativeFetch, esc, fmt, clean, visible, sleep, element, SLOTS_MAP, gmGet, gmSet, qs, qsa, legendOf, setTone, clamp };
+})();
+
 // ===== 輔助模組 =====
 try {
 (() => {
   'use strict';
-  const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  const { page, esc, fmt, sleep, SLOTS_MAP, gmGet, gmSet, qs, qsa, clamp } = PQ;
   let startedAt = Date.now(); let statsReady=false;
   const state = {
     characters: [],
@@ -31,12 +70,12 @@ try {
     minimized: false, kills:0, bexp:0, jexp:0, preset:'', settingsOpen:false, auxOpen:false, allocOpen:false, tab:'overview', dropOpen:false, dropWin:false, dropWinW:340, dropWinH:520, dropResult:'', loot:new Map(), drops:[], dropsMap:'', dropsLoading:false, dropCat:'全部', searchCat:'items', keepCraftResult:'', mapClassifyEnabled:false, mapClassifyMode:'sell', mapClassifyStatus:'', mapClassifyPending:'', usefulNames:null, classifySnapshot:null, craftQ:'', craftResult:'', searchQ:'', searchResult:'', packIndex:null, rebirth:0, custom:{STR:1,AGI:1,VIT:1,INT:1,DEX:1,LUK:1}, customName:'自訂配點', customOpen:false,
   };
 
+  state.stopNotify=gmGet('playpq-aux-stop-notify',true)!==false;
+
   function todayKey() {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const fmt = n => Number.isFinite(n) ? Math.round(n).toLocaleString('zh-TW') : '-';
 
   const root = document.createElement('div');
   root.id = 'pq-plus-root';
@@ -65,15 +104,15 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.16.66</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.19.10</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
-  const body = root.querySelector('#pq-plus-body');
+  const body = qs(root,'#pq-plus-body');
   const queryRoot = document.createElement('div');
   queryRoot.id = 'pq-query-root';
   queryRoot.style.cssText = 'font-size:12px;line-height:1.5;color:var(--roi-text,#1b1b1b)';
-  root.querySelector('#pq-plus-panel').appendChild(queryRoot);
+  qs(root,'#pq-plus-panel').appendChild(queryRoot);
   const inAux = el => !!el && (root.contains(el) || body.contains(el) || queryRoot.contains(el) || document.getElementById('pq-drop-win')?.contains(el));
   const dropWin=document.createElement('div');
   dropWin.id='pq-drop-win';
@@ -83,33 +122,33 @@ try {
     dropWin.addEventListener('pointerdown',e=>{ if(!e.target.closest('#pq-drop-head')||e.target.tagName==='BUTTON') return;
       const r=dropWin.getBoundingClientRect(); drag={x:e.clientX-r.left,y:e.clientY-r.top}; dropWin.style.left=r.left+'px'; dropWin.style.top=r.top+'px'; });
     addEventListener('pointermove',e=>{ if(!drag) return;
-      dropWin.style.left=Math.max(0,Math.min(innerWidth-80,e.clientX-drag.x))+'px';
-      dropWin.style.top=Math.max(0,Math.min(innerHeight-40,e.clientY-drag.y))+'px'; });
+      dropWin.style.left=clamp(e.clientX-drag.x,0,innerWidth-80)+'px';
+      dropWin.style.top=clamp(e.clientY-drag.y,0,innerHeight-40)+'px'; });
     addEventListener('pointerup',()=>drag=null);
     let resize=null;
     dropWin.addEventListener('pointerdown',e=>{ if(!e.target.closest('#pq-drop-resize')) return;
       const r=dropWin.getBoundingClientRect(); resize={x:e.clientX,y:e.clientY,w:r.width,h:r.height}; e.preventDefault(); });
     addEventListener('pointermove',e=>{ if(!resize) return;
-      state.dropWinW=Math.max(260,Math.min(innerWidth-24,resize.w+e.clientX-resize.x));
-      state.dropWinH=Math.max(240,Math.min(innerHeight-24,resize.h+e.clientY-resize.y));
+      state.dropWinW=clamp(resize.w+e.clientX-resize.x,260,innerWidth-24);
+      state.dropWinH=clamp(resize.h+e.clientY-resize.y,240,innerHeight-24);
       dropWin.style.width=state.dropWinW+'px'; dropWin.style.height=state.dropWinH+'px'; });
     addEventListener('pointerup',()=>resize=null);
   })();
-  root.querySelector('#pq-plus-head').addEventListener('click',e=>{
-    if(state.minimized && e.target.tagName!=='BUTTON') root.querySelector('#pq-plus-min').click();
+  qs(root,'#pq-plus-head').addEventListener('click',e=>{
+    if(state.minimized && e.target.tagName!=='BUTTON') qs(root,'#pq-plus-min').click();
   });
-  root.querySelector('#pq-plus-min').onclick = () => {
+  qs(root,'#pq-plus-min').onclick = () => {
     state.minimized = !state.minimized;
     body.style.display = state.minimized ? 'none' : '';
-    const panel=root.querySelector('#pq-plus-panel');
-    const title=root.querySelector('#pq-plus-head b');
+    const panel=qs(root,'#pq-plus-panel');
+    const title=qs(root,'#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.16.66'; title.style.fontSize=''; }
-    root.querySelector('#pq-plus-min').textContent = state.minimized ? '＋' : '－';
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.19.10'; title.style.fontSize=''; }
+    qs(root,'#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
   (() => {
-    const head = root.querySelector('#pq-plus-head');
+    const head = qs(root,'#pq-plus-head');
     let drag = null;
     head.addEventListener('pointerdown', e => {
       if (e.target.tagName === 'BUTTON') return;
@@ -119,22 +158,12 @@ try {
     });
     addEventListener('pointermove', e => {
       if (!drag) return;
-      root.style.left = Math.max(0, Math.min(innerWidth - 60, e.clientX - drag.x)) + 'px';
-      root.style.top = Math.max(0, Math.min(innerHeight - 40, e.clientY - drag.y)) + 'px';
+      root.style.left = clamp(e.clientX - drag.x, 0, innerWidth - 60) + 'px';
+      root.style.top = clamp(e.clientY - drag.y, 0, innerHeight - 40) + 'px';
     });
     addEventListener('pointerup', () => drag = null);
   })();
 
-
-
-  const SLOTS_RAW = {
-    1: '1119,1123,1146,1148,1157,1160,1175,1222,1245,1252,1255,1270,1306,1357,1360,1371,1376,1377,1387,1417,1420,1421,1422,1457,1463,1476,1513,1517,1524,1535,1552,1558,1561,1610,1618,1620,1629,1713,1714,1721,1730,1731,1732,1733,1737,1741,1809,1811,1815,1908,1909,1911,1957,1958,1960,1973,2000,2005,2102,2104,2106,2108,2113,2114,2115,2116,2123,2124,2125,2133,2138,2209,2217,2221,2225,2227,2229,2231,2233,2302,2304,2306,2308,2310,2311,2313,2315,2317,2318,2319,2320,2322,2324,2326,2329,2331,2333,2336,2340,2342,2345,2353,2355,2357,2364,2365,2366,2367,2402,2404,2406,2412,2416,2420,2421,2422,2424,2440,2502,2504,2506,2512,2513,2514,2515,2521,2524,2527,2528,2530,2531,2607,2621,2622,2624,2625,2626,2627,2628,2701,2702,2703,2716,2718,5093,5108,5119,5120,5123,5125,5141,5160,5162,5169,5171,5173,5174,5177,5243,5398,5399,13003,13008,13012,13015,13017,13404,13421,18539',
-    2: '1110,1113,1120,1122,1126,1128,1147,1151,1154,1158,1162,1176,1210,1213,1216,1219,1226,1246,1250,1253,1284,1285,1311,1354,1358,1361,1375,1451,1454,1458,1460,1464,1507,1510,1514,1519,1551,1560,1564,1572,1573,1604,1607,1611,1622,1646,1707,1710,1715,1716,1723,1745,1803,1805,1810,1812,1903,1905,1952,1954,1972,13004,13013,13034,13405,16000,16001',
-    3: '1101,1104,1107,1111,1114,1116,1125,1127,1152,1155,1189,1201,1204,1207,1211,1214,1217,1220,1251,1301,1351,1355,1401,1404,1407,1452,1455,1461,1501,1504,1508,1511,1520,1544,1550,1601,1605,1608,1701,1704,1708,1711,1801,1806,1818,1819,1820,1821,1901,1904,1906,1925,1950,13011,13027',
-    4: '1105,1108,1117,1202,1205,1208,1264,1302,1352,1402,1405,1408,1502,1505,1602,1702,1705,1802,1822,1951,13035'
-  };
-  const SLOTS_MAP = new Map();
-  for (const [s, ids] of Object.entries(SLOTS_RAW)) ids.split(',').forEach((id) => SLOTS_MAP.set(Number(id), Number(s)));
   // 洞數：slots 是裝備部位陣列（如 weapon/headTop），不是洞數；洞數看 cardSlots 數字欄位，沒有再查 SLOTS_MAP，裝備查不到就是 0 洞
   const holeCount=item=>{
     if(!item) return null;
@@ -149,12 +178,13 @@ try {
     return n==null?base:base+'['+n+']';
   };
 
-  const MAP_NAMES={moc_fild18:'蘇克拉特沙漠 18',mjolnir_09:'妙勒妙勒尼山脈南邊山麓',pay_fild02:'斐揚森林 02',prt_fild03:'普隆德拉原野 03'};
-  const MAP_PREFIX={moc_fild:'蘇克拉特沙漠',prt_fild:'普隆德拉原野',pay_fild:'斐揚森林',gef_fild:'吉芬原野',mjolnir:'妙勒妙勒尼山脈',alde_fild:'艾爾貝塔原野',gef_dun:'吉芬地下洞穴',pay_dun:'斐揚洞穴',moc_pryd:'夢羅克金字塔',iz_dun:'海底洞穴',orcsdun:'獸人地下洞穴',mjo_dun:'妙勒妙勒尼廢棄礦坑'};
-  function mapName(id){ if(!id) return '-'; if(MAP_NAMES[id]) return MAP_NAMES[id];
-    const m=String(id).match(/^(.+?)(\d+)$/); if(m&&MAP_PREFIX[m[1]]) return MAP_PREFIX[m[1]]+' '+Number(m[2]);
-    const m2=String(id).match(/^(.+)_(\d+)$/); if(m2&&MAP_PREFIX[m2[1]]) return MAP_PREFIX[m2[1]]+' '+Number(m2[2]);
-    return id; }
+  let mapNameLoad=null;
+  function mapName(id){
+    if(!id) return '-';
+    const name=state.packIndex?.mapNames.get(id); if(name) return name;
+    if(!state.packIndex&&!mapNameLoad&&/^\w+$/.test(id)) mapNameLoad=loadPackIndex().then(()=>render(),()=>{});
+    return id;
+  }
   const PRESETS={
     '初心者(商人/盜賊/劍士) STR20/AGI20':[['STR',15],['AGI',15],['STR',20],['AGI',20]],
     '輸出騎士 STR90/AGI80/DEX50/VIT36':[['STR',35],['AGI',35],['DEX',30],['VIT',25],['STR',40],['AGI',40],['DEX',35],['VIT',30],['STR',45],['AGI',45],['DEX',40],['STR',50],['AGI',50],['DEX',45],['VIT',35],['STR',55],['AGI',55],['DEX',50],['STR',60],['AGI',60],['VIT',36],['STR',70],['AGI',70],['STR',80],['AGI',80],['STR',90]],
@@ -168,15 +198,35 @@ try {
     '武僧 STR85/AGI85/DEX50/INT20/VIT26':[['STR',30],['AGI',30],['DEX',25],['STR',40],['AGI',40],['INT',20],['STR',50],['AGI',50],['DEX',40],['STR',60],['AGI',60],['STR',70],['AGI',70],['DEX',50],['STR',85],['AGI',85],['VIT',26]],
     '純輔助吟遊詩人 INT99/DEX70/VIT50/AGI30':[['INT',30],['DEX',25],['INT',40],['DEX',35],['INT',50],['DEX',45],['INT',60],['DEX',55],['INT',70],['VIT',30],['INT',80],['DEX',65],['INT',90],['VIT',40],['INT',99],['DEX',70],['VIT',50],['AGI',30]],
     '純輔助舞孃 INT99/LUK70/VIT50/AGI30':[['INT',30],['LUK',25],['INT',40],['LUK',35],['INT',50],['LUK',45],['INT',60],['LUK',55],['INT',70],['VIT',30],['INT',80],['LUK',65],['INT',90],['VIT',40],['INT',99],['LUK',70],['VIT',50],['AGI',30]],
+    '審判十字軍(過渡STR/AGI→69洗) STR50/VIT95/INT90/DEX50':[['STR',20],['AGI',20],['STR',35],['AGI',35],['DEX',25],['STR',45],['AGI',45]],
+    '審判十字軍(69洗後) STR50/VIT95/INT90/DEX50':[['INT',30],['VIT',25],['DEX',25],['INT',45],['VIT',40],['INT',60],['DEX',35],['VIT',55],['STR',25],['INT',75],['DEX',45],['VIT',70],['INT',90],['VIT',85],['STR',40],['DEX',50],['VIT',95],['STR',50]],
+    '審判十字軍(過渡STR/AGI→69洗) STR45/AGI45/DEX25':[['STR',20],['AGI',20],['STR',35],['AGI',35],['DEX',25],['STR',45],['AGI',45]],
+    '審判十字軍(69洗後) INT90/VIT85/DEX40/STR45':[['INT',30],['VIT',25],['DEX',25],['INT',45],['VIT',40],['INT',60],['DEX',35],['VIT',55],['STR',25],['INT',75],['DEX',40],['VIT',70],['INT',90],['VIT',85],['STR',40],['STR',45]],
   };
+
+  // 批量修改：輔助打勾後，掛機設定頁出現批量套用列
+  setInterval(()=>{
+    const on=localStorage.getItem('pq-batch-edit')==='1';
+    let bar=document.getElementById('pq-batch-bar');
+    const panel=document.querySelector('[role="tabpanel"][aria-label="掛機設定"]');
+    if(!on||!panel){ if(bar) bar.remove(); return; }
+    if(bar) return;
+    bar=document.createElement('div'); bar.id='pq-batch-bar';
+    bar.style.cssText='display:flex;gap:8px;align-items:center;padding:8px;margin:8px 0;border:1px solid var(--roi-edge,#b4c0da);border-radius:8px';
+    bar.innerHTML='<b>批量修改</b><span>將目前角色掛機設定套用到全隊</span><button type="button">套用到全隊</button>';
+    bar.querySelector('button').onclick=()=>alert('批量套用：請先確認目前角色設定已套用，再逐隻切換確認（測試版）');
+    panel.prepend(bar);
+  },1000);
+  document.addEventListener('change',e=>{ if(e.target.id==='pq-batch-edit') localStorage.setItem('pq-batch-edit',e.target.checked?'1':'0'); });
+
   const BUILTIN_PRESETS=JSON.parse(JSON.stringify(PRESETS));
-  try { const custom=GM_getValue('playpq-aux-custom-presets',{}); if(custom&&typeof custom==='object') Object.assign(PRESETS,custom); } catch {}
-  try { for(const name of GM_getValue('playpq-aux-hidden-presets',[])||[]) delete PRESETS[name]; } catch {}
+  { const custom=gmGet('playpq-aux-custom-presets',{}); if(custom&&typeof custom==='object') Object.assign(PRESETS,custom); }
+  for(const name of gmGet('playpq-aux-hidden-presets',[])||[]) delete PRESETS[name];
   const statCost=v=>{ let c=0; for(let x=1;x<v;x++) c+=Math.floor((x-1)/10)+2; return c; };
   const presetCost=rows=>{ const peak={}; for(const [stat,val] of rows) peak[stat]=Math.max(peak[stat]||1,val); return Object.values(peak).reduce((sum,v)=>sum+statCost(v),0); };
-  try { state.rebirth=Math.max(0,Math.min(20,Number(GM_getValue('playpq-aux-rebirth',0))||0)); } catch {}
-  try { const mc=GM_getValue('playpq-aux-map-classify',{}); state.mapClassifyEnabled=mc?.enabled===true; state.mapClassifyMode=mc?.mode==='store'?'store':'sell'; } catch {}
-  const budget=()=>1273+20*state.rebirth;
+  state.rebirth=clamp(Number(gmGet('playpq-aux-rebirth',0))||0,0,1);
+  { const mc=gmGet('playpq-aux-map-classify',{}); state.mapClassifyEnabled=mc?.enabled===true; state.mapClassifyMode=mc?.mode==='store'?'store':'sell'; }
+  const budget=()=>1273+52*state.rebirth; // 轉生後從 100 點開始，比一般角色的 48 點多 52
   function adjustedRows(name){
     if(!PRESETS[name]) return null;
     const rows=PRESETS[name].map(r=>[...r]);
@@ -222,7 +272,6 @@ try {
     for(const add of adds){ let el=add; for(let i=0;i<8&&el;i++){ if(el.textContent?.includes('自動配點')&&el.textContent?.includes('目標值')) return el; el=el.parentElement; } }
     return null;
   }
-  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   async function fillAllocation(name){
     if(name==='__custom'){ const rows=customRows(); if(!rows.length){alert('請先填自訂終局屬性');return;}
       PRESETS[state.customName||'自訂配點']=rows; name=state.customName||'自訂配點'; }
@@ -230,7 +279,7 @@ try {
     const sec=findAllocSection();
     if(!sec){ alert('找不到自動配點表，請先打開掛機設定裡的自動配點區塊再按。'); return; }
     const cost=presetCost(rows); const b=budget(); const warn=cost>b?`\n⚠ 這套需 ${cost} 點，超過總點 ${b}，超 ${cost-b} 點，後面的目標值到不了。`:'';
-    if(!confirm(`把「${name}」（${state.rebirth} 轉，總點 ${b}，需 ${cost} 點）共 ${rows.length} 列填入目前角色的自動配點？${warn}\n只填寫，不會自動套用，填完請檢查再按套用。`)) return;
+    if(!confirm(`把「${name}」（${state.rebirth?'已轉生':'未轉生'}，總點 ${b}，需 ${cost} 點）共 ${rows.length} 列填入目前角色的自動配點？${warn}\n只填寫，不會自動套用，填完請檢查再按套用。`)) return;
     const getRows=()=>[...sec.querySelectorAll('tr')].filter(tr=>tr.querySelector('select')&&tr.querySelector('input'));
     let guard=0;
     while(getRows().length<rows.length&&guard++<40){
@@ -264,68 +313,62 @@ try {
     alert(`已填入 ${rows.length} 列，請檢查後再按套用。`);
   }
 
+  // 直接讀遊戲資料模組。不再用文字比對壓縮檔：那會漏掉做成時裝的配方，以及編號被寫成 1e3 的物品。
+  async function importPackModule(url){
+    try{ return await import(url); }
+    catch{ return await page.eval(`import(${JSON.stringify(url)})`); }
+  }
+  // 施法、設陷阱、製藥會用到的材料、高濃縮精煉礦，以及可向克魔島 Kachua 換裝備的 3 克拉鑽石（732）；用途寫在遊戲主程式裡，資料檔查不到
+  const KEEP_ITEM_IDS=[715,716,717,732,990,991,992,993,1025,1065,7049,7134,7135,7136,7137,7138,7139,6240,6241];
+  function buildPackIndex(pack){
+    const items=new Map(), monsters=new Map(), pets=new Map(), boxes=new Map(), shops=new Map(), keepIds=new Set(KEEP_ITEM_IDS);
+    const push=(map,key,value)=>{ const list=map.get(key)||[]; list.push(value); map.set(key,list); };
+    for(const i of pack.items){
+      items.set(i.id,{id:i.id,key:i.key||'',name:i.name,weight:i.weight,buy:i.buy,sell:i.sell,desc:i.desc||'',category:i.category||'',
+        atk:i.atk,def:i.def,equipLv:i.equipLevel,cardSlots:i.cardSlots,pet:Boolean(i.petTame||i.petGear||i.petEgg)});
+      if(i.petIncubator||i.produceTool||i.noSell) keepIds.add(i.id);
+      for(const x of i.effect?.box?.items||[]) push(boxes,x.itemId,{name:i.name,weight:x.weight});
+    }
+    const drop=(d,mvp)=>({itemId:d.itemId,rate:d.rate/100,...(mvp?{mvp:true}:{})});
+    for(const m of [...(pack.summons||[]),...pack.monsters]){
+      const atk=Array.isArray(m.atk)?m.atk:[m.atk,m.atk];
+      monsters.set(m.id,{id:m.id,name:m.name,lv:m.lv,hp:m.hp,atkMin:atk[0]||0,atkMax:atk[1]||0,baseExp:m.baseExp||0,jobExp:m.jobExp||0,
+        drops:[...(m.drops||[]).map(d=>drop(d)),...(m.card?[drop(m.card)]:[]),...(m.mvpDrops||[]).map(d=>drop(d,true))]});
+    }
+    const maps=pack.maps.map(m=>({id:m.id,name:m.name,spawns:[...(m.spawns||[]).map(s=>({monsterId:s.monsterId,count:s.count})),
+      ...(m.timed||[]).map(s=>({monsterId:s.monsterId,count:s.count,timed:true}))]})).filter(m=>m.spawns.length);
+    const recipes=[
+      ...pack.npcCraft.map(r=>({kind:'工匠製作',town:r.town,out:r.out,mats:r.mats.map(x=>({itemId:x.itemId,qty:x.qty})),zeny:r.zeny||0})),
+      ...pack.produce.map(r=>({kind:'鐵匠鍛造',town:'',out:r.item,mats:r.mats.map(x=>({itemId:x.item,qty:x.qty})),zeny:0,skill:r.skill,skillLv:r.skillLv})),
+      ...pack.arrows.flatMap(r=>r.make.map(x=>({kind:'箭矢製作',town:'',out:x.itemId,outQty:x.qty,mats:[{itemId:r.source,qty:1}],zeny:0})))
+    ];
+    for(const r of recipes){ keepIds.add(r.out); for(const m of r.mats) keepIds.add(m.itemId); } // 材料與成品都保留
+    for(const r of pack.npcCraft) for(const x of r.keep||[]) keepIds.add(x.itemId);
+    for(const p of pack.pets||[]){ pets.set(p.egg,{mob:p.mob,name:p.name,tame:p.tame,capture:p.captureRate/100}); keepIds.add(p.food); }
+    for(const h of pack.homunculi||[]) keepIds.add(h.food);
+    JSON.stringify(pack.refine||{},(key,value)=>{ if(key==='material') keepIds.add(value); return value; });
+    for(const s of pack.shops||[]) for(const x of s.items||[]) push(shops,x.itemId,{town:s.town,name:s.name,price:x.price});
+    const mats=new Set(recipes.flatMap(r=>r.mats.map(m=>m.itemId)));
+    // 補給品維持原本的「略過」，只有製作會用到的才存倉
+    const keepNames=new Set([...keepIds].map(id=>items.get(id)).filter(i=>i&&(mats.has(i.id)||!['consumable','ammo'].includes(i.category))).map(i=>i.name));
+    for(const n of ['植物梗','毒魔菇芽孢','空瓶','空試管','酒精']) keepNames.add(n);
+    return {items,monsters,maps,mapNames:new Map(pack.maps.map(m=>[m.id,m.name])),recipes,pets,boxes,shops,keepNames};
+  }
   async function loadPackIndex(){
     if(state.packIndex) return state.packIndex;
     const urls=[...new Set([
-      ...[...document.querySelectorAll('link[href*="pack-"],script[src*="pack-"]')].map(e=>e.href||e.src),
+      ...[...document.querySelectorAll('link[href*="/assets/pack-"],script[src*="/assets/pack-"]')].map(e=>e.href||e.src),
       ...performance.getEntriesByType('resource').map(r=>r.name).filter(u=>u.includes('/assets/pack-'))
-    ].filter(Boolean))];
+    ])].filter(u=>u&&/\.js(?:[?#]|$)/.test(u));
     if(!urls.length) throw new Error('找不到遊戲資料檔');
-    const texts=await Promise.all(urls.map(async u=>{ try{ return await (await fetch(u)).text(); }catch{ return ''; } }));
-    const items=new Map(), monsters=new Map(), maps=[];
-    const recipes=[], pets=new Map(), boxes=new Map(), shops=new Map();
-    for(const text of texts){
-    for(const m of text.matchAll(/\{id:(\d+),([\s\S]*?)(?=\{id:\d+,|$)/g)){
-      const rest=(m[2]||'').slice(0,3000);
-      const name=(rest.match(/name:`([^`]*)`/)||rest.match(/name:"([^"]*)"/)||rest.match(/name:'([^']*)'/)||[])[1];
-      const key=(rest.match(/key:`([^`]*)`/)||rest.match(/key:"([^"]*)"/)||rest.match(/key:'([^']*)'/)||[])[1]||'';
-      const num=re=>{const x=rest.match(re); return x?Number(x[1]):undefined;};
-      const weight=num(/weight:([\d.]+)/), buy=num(/buy:([\d.eE+-]+)/), sell=num(/sell:([\d.eE+-]+)/);
-      if(!name||weight==null||buy==null||sell==null) continue;
-      const desc=(rest.match(/desc:`([^`]*)`/)||[])[1]||'';
-      const cat=(rest.match(/category:`([^`]*)`/)||[])[1]||'';
-      const atk=(rest.match(/atk:([\d.]+)/)||[])[1];
-      const def=(rest.match(/def:([\d.]+)/)||[])[1];
-      const equipLv=(rest.match(/equipLevel:(\d+)/)||[])[1];
-      const cardSlots=(rest.match(/cardSlots:(\d+)/)||[])[1];
-      items.set(Number(m[1]),{id:Number(m[1]),key,name,weight,buy,sell,desc,category:cat,atk,def,equipLv,cardSlots:cardSlots==null?undefined:Number(cardSlots),pet:/petTame|petGear|petEgg/.test(rest)});
+    for(const url of urls){
+      const pack=Object.values(await importPackModule(url)).find(v=>[v?.items,v?.maps,v?.monsters,v?.npcCraft,v?.produce,v?.arrows].every(x=>Array.isArray(x)&&x.length));
+      if(pack) return state.packIndex=buildPackIndex(pack);
     }
-    for(const m of text.matchAll(/\{id:(\d+),key:`[A-Z0-9_]+`,name:`([^`]*)`,(?:aliases:\[[^\]]*\],)?lv:(\d+),hp:(\d+),atk:(?:\[(\d+),(\d+)\]|(\d+))[\s\S]*?baseExp:(\d+),jobExp:(\d+),drops:\[([^\]]*)\](?:,card:\{itemId:(\d+),rate:([\d.eE+-]+)\})?(?:,mvpExp:\d+,mvpDrops:\[([^\]]*)\])?/g)){
-      const drops=[...m[10].matchAll(/itemId:(\d+),rate:([\d.eE+-]+)/g)].map(d=>({itemId:Number(d[1]),rate:Number(d[2])/100}));
-      if(m[11]) drops.push({itemId:Number(m[11]),rate:Number(m[12])/100});
-      if(m[13]) for(const d of m[13].matchAll(/itemId:(\d+),rate:([\d.eE+-]+)/g)) drops.push({itemId:Number(d[1]),rate:Number(d[2])/100,mvp:true});
-      monsters.set(Number(m[1]),{id:Number(m[1]),name:m[2],lv:Number(m[3]),hp:Number(m[4]),atkMin:Number(m[5]||m[7]),atkMax:Number(m[6]||m[7]),baseExp:Number(m[8]),jobExp:Number(m[9]),drops});
-    }
-    for(const [id,name,lv] of [[1195,'飛行魔書',59],[1275,'愛麗絲女僕',62]])
-      if(!monsters.has(id)) monsters.set(id,{id,name,lv,hp:0,atkMin:0,atkMax:0,baseExp:0,jobExp:0,drops:[]});
-    for(const m of text.matchAll(/\{id:`([^`]+)`,name:`([^`]*)`,type:`[^`]+`,spawns:\[([^\]]*)\](?:(?:(?!\},\{id:`)[\s\S])*?timed:\[([^\]]*)\])?/g)){
-      const spawns=[...m[3].matchAll(/monsterId:(\d+),count:(\d+)/g)].map(x=>({monsterId:Number(x[1]),count:Number(x[2])}));
-      if(m[4]) for(const x of m[4].matchAll(/monsterId:(\d+),count:(\d+)/g)) spawns.push({monsterId:Number(x[1]),count:Number(x[2]),timed:true});
-      if(spawns.length) maps.push({id:m[1],name:m[2],spawns});
-    }
-    for(const m of text.matchAll(/\{id:`[^`]+`,town:`([^`]+)`,from:`[^`]*`,out:(\d+),mats:\[([^\]]*)\](?:,keep:\[[^\]]*\])?,zeny:([\d.eE+-]+)\}/g)){
-      const mats=[...m[3].matchAll(/itemId:(\d+),qty:(\d+)/g)].map(x=>({itemId:Number(x[1]),qty:Number(x[2])}));
-      recipes.push({kind:'工匠製作',town:m[1],out:Number(m[2]),mats,zeny:Number(m[4])});
-    }
-    for(const m of text.matchAll(/\{item:(\d+),itemLv:(\d+),skill:`([^`]+)`,skillLv:(\d+),mats:\[([^\]]*)\]\}/g)){
-      const mats=[...m[5].matchAll(/item:(\d+),qty:(\d+)/g)].map(x=>({itemId:Number(x[1]),qty:Number(x[2])}));
-      recipes.push({kind:'鐵匠鍛造',town:'',out:Number(m[1]),mats,zeny:0,skill:m[3],skillLv:Number(m[4])});
-    }
-    for(const m of text.matchAll(/\{source:(\d+),make:\[([^\]]*)\]\}/g)){
-      for(const x of m[2].matchAll(/itemId:(\d+),qty:([\d.eE+-]+)/g))
-        recipes.push({kind:'箭矢製作',town:'',out:Number(x[1]),outQty:Number(x[2]),mats:[{itemId:Number(m[1]),qty:1}],zeny:0});
-    }
-    for(const m of text.matchAll(/\{mob:(\d+),name:`([^`]*)`,gen:\d+,tame:(\d+),egg:(\d+)[\s\S]*?captureRate:([\d.eE+-]+)/g))
-      pets.set(Number(m[4]),{mob:Number(m[1]),name:m[2],tame:Number(m[3]),capture:Number(m[5])/100});
-    for(const m of text.matchAll(/\{id:(\d+),key:`[^`]*`,name:`([^`]*)`(?:(?!\},\{id:)[\s\S])*?effect:\{box:\{group:`[^`]*`,items:\[([^\]]*)\]/g))
-      for(const x of m[3].matchAll(/itemId:(\d+),weight:([\d.eE+-]+)/g)){ const a=boxes.get(Number(x[1]))||[]; a.push({name:m[2],weight:Number(x[2])}); boxes.set(Number(x[1]),a); }
-    for(const m of text.matchAll(/\{id:`[^`]*`,town:`([^`]*)`,name:`([^`]*)`,items:\[([^\]]*)\]\}/g))
-      for(const x of m[3].matchAll(/itemId:(\d+),price:([\d.eE+-]+)/g)){ const a=shops.get(Number(x[1]))||[]; a.push({town:m[1],name:m[2],price:Number(x[2])}); shops.set(Number(x[1]),a); }
-    }
-    const uniq=a=>[...new Map(a.map(x=>[JSON.stringify(x),x])).values()];
-    state.packIndex={items,monsters,maps:uniq(maps),recipes:uniq(recipes),pets,boxes:new Map([...boxes].map(([k,v])=>[k,uniq(v)])),shops:new Map([...shops].map(([k,v])=>[k,uniq(v)]))};
-    return state.packIndex;
+    throw new Error('無法辨識遊戲資料，已停止以免誤判材料');
   }
+  // 自動分類、雜物全選、掉落視窗共用同一個判斷
+  const isUsefulItem=(item,keepNames)=>Boolean(keepNames.has(item.name)||item.pet||['equipment','card','consumable','ammo'].includes(item.category)||item.atk||item.def||item.equipLv||/卡片|寵物/.test(item.name));
   async function searchItem(){
     const q=state.searchQ.trim(); if(!q) return;
     state.searchResult='<div class="pq-dim">查詢中…第一次需載入遊戲資料。</div>'; render();
@@ -373,7 +416,7 @@ try {
     }catch(e){ state.searchResult='<div class="pq-bad">查詢失敗：'+esc(e?.message||e)+'</div>'; }
     render();
   }
-  const TOWN_NAMES={prontera:'普隆德拉',geffen:'吉芬',payon:'斐揚',morocc:'夢羅克',alberta:'艾爾貝塔',aldebaran:'艾爾帕蘭',comodo:'克魔島',lutie:'薑餅城',izlude:'依斯魯得島',juno:'朱諾',umbala:'汶巴拉',niflheim:'尼芙菲姆',amatsu:'天津町',gonryun:'崑崙',louyang:'洛陽',ayothaya:'阿育他亞',einbroch:'艾音布羅克',lighthalzen:'里希塔樂鎮',hugel:'毀葛',rachel:'拉赫',veins:'斐音斯'};
+  const TOWN_NAMES={prontera:'普隆德拉',geffen:'吉芬',payon:'斐揚',morocc:'夢羅克',alberta:'艾爾貝塔',aldebaran:'艾爾帕蘭',comodo:'克魔島',xmas:'薑餅城',izlude:'依斯魯得島',yuno:'朱諾',umbala:'汶巴拉',niflheim:'尼芙菲姆',amatsu:'天津町',gonryun:'崑崙',louyang:'龍之城',ayothaya:'哎喲泰雅',moc_ruins:'金字塔營地',pay_arche:'弓箭手村',einbech:'艾音貝赫',einbroch:'艾音布羅克',lighthalzen:'里希塔樂鎮',hugel:'毀葛',rachel:'拉赫',veins:'斐音斯'};
   async function searchCraft(){
     const q=state.craftQ.trim(); if(!q) return;
     state.craftResult='<div class="pq-dim">查詢中…第一次需載入遊戲資料。</div>'; render();
@@ -389,19 +432,37 @@ try {
     }catch(e){ state.craftResult='<div class="pq-bad">查詢失敗：'+esc(e?.message||e)+'</div>'; }
     render();
   }
+  // 道具設定列共用判定：往上找含「回城/身上」的列、列首物品名、名稱查物品、跳轉連結、本圖掉落走訪
+  const lootRowOf=(el,limit=Infinity)=>{ let row=el; for(let i=0;i<limit&&row;i++){ const t=row.textContent||''; if(t.includes('回城')&&t.includes('身上')) break; row=row.parentElement; } return row; };
+  const rowHead=row=>(row.textContent||'').trim().split('身上')[0].trim();
+  const byNameOf=items=>{ const map=new Map(); for(const i of items.values()) if(map.get(i.name)?.category!=='equipment') map.set(i.name,i); return map; };
+  const matchItem=(byName,head)=>byName.get(head)||[...byName.values()].filter(i=>head.replace(/\s*\[\d+\]/g,'').startsWith(i.name.replace(/\s*\[\d+\]$/,''))).sort((a,b)=>b.name.length-a.name.length)[0];
+  const gotoLink=n=>`<span data-pq-goto="${esc(n)}" style="cursor:pointer;color:var(--roi-info,#165587);text-decoration:underline">${esc(n)}</span>`;
+  const lootRadios=()=>[...document.querySelectorAll('input[type="radio"]')].filter(r=>!inAux(r)&&!dropWin.contains(r));
+  const eachLootRow=(items,fn)=>{ const byName=byNameOf(items);
+    for(const radio of lootRadios()){ const row=lootRowOf(radio,8); if(!row) continue;
+      const head=rowHead(row), item=matchItem(byName,head); if(item) fn(row,head,item,normalizeCat(item)); } };
+  const eachMapLoot=(pack,map,fn)=>{ const seen=new Set(), pending=[...(map.spawns||[]),...(map.timed||[])].map(x=>x.monsterId);
+    for(const id of pending){ if(seen.has(id)) continue; seen.add(id); const mon=pack.monsters.get(id); if(!mon) continue;
+      for(const sk of mon.skills||[]) if(sk.skill==='NPC_METAMORPHOSIS') pending.push(...(sk.vals||[]));
+      for(const d of mon.drops||[]){ const item=pack.items.get(d?.itemId); if(item) fn(item); } } };
+  async function runClassify(storeJunk){
+    try{ await autoClassifyItems(storeJunk); }
+    catch(e){ const res=document.querySelector('#pq-keep-craft-injected-result'); if(res) res.textContent='自動分類失敗：'+(e?.message||e); }
+  }
   async function autoClassifyItems(storeJunk=false){
+    // 先確認資料完整再動任何設定
+    const {items,keepNames:matNames}=await loadPackIndex();
+    // 先加入背包與本圖掉落，未列物品才會被處理（否則既不賣不存）
+    const addRadio=[...document.querySelectorAll('input[type="radio"]')].find(r=>!inAux(r)&&((r.closest('label')?.textContent||'').includes('加上背包與本圖掉落')));
+    if(addRadio&&!addRadio.checked){ addRadio.click(); await sleep(400); }
     if(!state.classifySnapshot) state.classifySnapshot=[...document.querySelectorAll('input[type="radio"]')].filter(r=>!inAux(r)&&!dropWin.contains(r)&&r.checked);
-    const {items,recipes}=await loadPackIndex();
     // 製作材料一律存倉：工匠、鐵匠、箭矢製作配方材料，加上配藥材料
-    const matNames=new Set(recipes.flatMap(r=>r.mats.map(m=>items.get(m.itemId)?.name).filter(Boolean)));
-    for(const n of ['植物梗','毒魔菇芽孢','空瓶','空試管','酒精']) matNames.add(n);
-    const byName=new Map([...items.values()].map(i=>[i.name,i]));
+    const byName=byNameOf(items);
     const sellNames=[], storeNames=[]; let skipped=0; const unknownNames=[];
     const rows=new Set();
-    for(const radio of document.querySelectorAll('input[type="radio"]')){
-      if(inAux(radio)||dropWin.contains(radio)) continue;
-      let row=radio;
-      for(let i=0;i<8&&row;i++){ if((row.textContent||'').includes('回城')&&(row.textContent||'').includes('身上')) break; row=row.parentElement; }
+    for(const radio of lootRadios()){
+      const row=lootRowOf(radio,8);
       if(row) rows.add(row);
     }
     for(const row of rows){
@@ -410,7 +471,7 @@ try {
       const item=byName.get(head)||byName.get(cleanHead)||[...byName.values()].filter(i=>{const n=i.name.replace(/\s*\[\d+\]$/,''); return cleanHead.startsWith(n)||cleanHead.endsWith(n)||cleanHead.includes(n);}).sort((a,b)=>b.name.length-a.name.length)[0];
       if(!item){ unknownNames.push(head||'(空白)'); continue; }
       if(((item.category==='ammo'||item.category==='consumable')||/藥水|回復/.test(item.name))&&!matNames.has(item.name)){ skipped++; continue; }
-      const useful=matNames.has(item.name)||item.pet||['equipment','card','consumable'].includes(item.category)||item.atk||item.def||item.equipLv||/卡片|寵物/.test(item.name);
+      const useful=isUsefulItem(item,matNames);
       const want=(useful||storeJunk)?'存倉':'賣';
       const radios=[...row.querySelectorAll('input[type="radio"]')];
       const target=radios.find(r=>(r.closest('label')?.textContent||r.parentElement?.textContent||'').trim().startsWith(want))
@@ -418,8 +479,7 @@ try {
       if(target&&!target.checked){ target.click(); ((useful||storeJunk)?storeNames:sellNames).push(head);
         row.dataset.pqItemName=head; }
     }
-    const link=n=>`<span data-pq-goto="${esc(n)}" style="cursor:pointer;color:var(--roi-info,#165587);text-decoration:underline">${esc(n)}</span>`;
-    state.keepCraftResult=`自動分辨完成：雜物改賣 ${sellNames.length} 項${sellNames.length?'（'+sellNames.map(link).join('、')+'）':''}；改存倉 ${storeNames.length} 項${storeNames.length?'（'+storeNames.map(link).join('、')+'）':''}；略過補給 ${skipped} 項、查不到 ${unknownNames.length} 項${unknownNames.length?'（'+[...new Set(unknownNames)].map(link).join('、')+'）':''}。未保存，確認後按套用設定。`;
+    state.keepCraftResult=`自動分辨完成：雜物改賣 ${sellNames.length} 項${sellNames.length?'（'+sellNames.map(gotoLink).join('、')+'）':''}；改存倉 ${storeNames.length} 項${storeNames.length?'（'+storeNames.map(gotoLink).join('、')+'）':''}；略過補給 ${skipped} 項、查不到 ${unknownNames.length} 項${unknownNames.length?'（'+[...new Set(unknownNames)].map(gotoLink).join('、')+'）':''}。未保存，確認後按套用設定。`;
     const injected=document.querySelector('#pq-keep-craft-injected-result');
     if(injected){ injected.innerHTML=state.keepCraftResult; }
     render();
@@ -433,8 +493,7 @@ try {
     for(const del of document.querySelectorAll('button')){
       if(inAux(del)||dropWin.contains(del)) continue;
       if((del.textContent||'').trim()!=='✕') continue;
-      let r=del.parentElement;
-      while(r&&!((r.textContent||'').includes('回城')&&(r.textContent||'').includes('身上'))) r=r.parentElement;
+      const r=lootRowOf(del.parentElement);
       if(!r) continue;
       const head=(r.textContent||'').trim().split('身上')[0].trim();
       const norm=x=>x.replace(/\s+(\[\d+\])/g,'$1'); if(norm(head)===norm(target)||norm(head).startsWith(norm(target))){ row=r; break; }
@@ -493,25 +552,12 @@ try {
       items:new Map(allItems.map(i=>[i.id,i]))};
     return mapLootPack;
   }
-  const idsOf=list=>Array.isArray(list)?[...new Set(list.map(x=>Number(x?.itemId??x?.id??x)).filter(id=>Number.isSafeInteger(id)&&id>0))]:[];
-  const ruleIds=rule=>idsOf(Array.isArray(rule)?rule:rule?.items);
   const HL_COLORS={consumable:'#4dabf7',equipment:'#b197fc',card:'#ffd43b',other:'#69db7c'};
   async function highlightCategory(cat,on){
-    const {items}=await loadPackIndex();
-    const byName=new Map([...items.values()].map(i=>[i.name,i]));
-    for(const radio of document.querySelectorAll('input[type="radio"]')){
-      if(inAux(radio)||dropWin.contains(radio)) continue;
-      let row=radio;
-      for(let i=0;i<8&&row;i++){ if((row.textContent||'').includes('回城')&&(row.textContent||'').includes('身上')) break; row=row.parentElement; }
-      if(!row) continue;
-      const head=(row.textContent||'').trim().split('身上')[0].trim();
-      const item=byName.get(head)||[...byName.values()].filter(i=>head.replace(/\s*\[\d+\]/g,'').startsWith(i.name.replace(/\s*\[\d+\]$/,''))).sort((a,b)=>b.name.length-a.name.length)[0];
-      if(!item) continue;
-      const itemCat=normalizeCat(item);
-      if(itemCat!==cat) continue;
+    let items; try{ ({items}=await loadPackIndex()); }catch{ return; }
+    eachLootRow(items,(row,head,item,itemCat)=>{ if(itemCat!==cat) return;
       row.style.outline=on?`2px solid ${HL_COLORS[cat]}`:'';
-      row.style.outlineOffset=on?'-2px':'';
-    }
+      row.style.outlineOffset=on?'-2px':''; });
   }
 
   async function pruneNonMapItems(){
@@ -522,22 +568,16 @@ try {
       const pack=await loadMapLootPack();
       const map=pack.maps.get(props.draft.lockMap);
       if(!map){ if(res) res.textContent='找不到本圖掉落資料。'; return; }
-      const lootNames=new Set(), seen=new Set(), pending=[...(map.spawns||[]),...(map.timed||[])].map(x=>x.monsterId);
-      for(const id of pending){
-        if(seen.has(id)) continue; seen.add(id);
-        const mon=pack.monsters.get(id); if(!mon) continue;
-        for(const sk of mon.skills||[]) if(sk.skill==='NPC_METAMORPHOSIS') pending.push(...(sk.vals||[]));
-        for(const d of mon.drops||[]){ const item=pack.items.get(d?.itemId); if(item) lootNames.add(item.name); }
-      }
+      const lootNames=new Set();
+      eachMapLoot(pack,map,item=>lootNames.add(item.name));
       let removed=0, kept=0; const removedNames=[];
       const delButtons=[...document.querySelectorAll('button')].filter(b=>!inAux(b)&&!dropWin.contains(b)
         &&((b.textContent||'').trim()==='✕'||(b.getAttribute('aria-label')||'').includes('清除')));
       const targets=[];
       for(const del of delButtons){
-        let row=del.parentElement;
-        while(row&&!((row.textContent||'').includes('回城')&&(row.textContent||'').includes('身上'))) row=row.parentElement;
+        const row=lootRowOf(del.parentElement);
         if(!row) continue;
-        const head=(row.textContent||'').trim().split('身上')[0].trim();
+        const head=rowHead(row);
         if(!head||head.length>30) continue;
         const onBody=Number(((row.textContent||'').match(/身上\s*(\d+)/)||[])[1]||0);
         const name=[...lootNames].find(n=>head===n||head.startsWith(n));
@@ -595,7 +635,7 @@ try {
     el.querySelector('#pq-prune-nonmap').onclick=pruneNonMapItems;
     const classifyBtn=el.querySelector('#pq-auto-classify-btn');
     // 與雜物存倉完全對稱：直接分類現有清單，不先點遊戲自己的加入選項（會把設定重置回存倉）
-    classifyBtn.onclick=()=>autoClassifyItems(false);
+    classifyBtn.onclick=()=>runClassify(false);
     el.querySelector('#pq-auto-classify-undo').onclick=()=>{
       if(!state.classifySnapshot) return;
       for(const r of state.classifySnapshot) if(!r.checked) r.click();
@@ -603,45 +643,29 @@ try {
       state.classifySnapshot=null;
       const res=document.querySelector('#pq-keep-craft-injected-result'); if(res) res.textContent='已還原原本的物品清單設定。';
     };
-    el.querySelector('#pq-junk-store').onclick=()=>autoClassifyItems(true);
+    el.querySelector('#pq-junk-store').onclick=()=>runClassify(true);
     for(const cb of el.querySelectorAll('[data-pq-hlcat]')) cb.onclick=async()=>{ cb.dataset.on=cb.dataset.on==='1'?'0':'1'; cb.checked=cb.dataset.on==='1'; cb.style.opacity=cb.checked?'1':'.65';
       highlightCategory(cb.dataset.pqHlcat,cb.checked);
       const listEl=el.querySelector(`[data-pq-catlist="${cb.dataset.pqHlcat}"]`); const rowEl=el.querySelector(`[data-pq-catrow="${cb.dataset.pqHlcat}"]`); if(rowEl) rowEl.style.display=cb.checked?'block':'none';
       if(!cb.checked){ listEl.innerHTML=''; return; }
-      const {items}=await loadPackIndex();
-      const byName=new Map([...items.values()].map(i=>[i.name,i]));
+      let items; try{ ({items}=await loadPackIndex()); }catch(e){ listEl.textContent='讀取失敗：'+(e?.message||e); return; }
       const names=new Set();
-      for(const radio of document.querySelectorAll('input[type="radio"]')){
-        if(inAux(radio)||dropWin.contains(radio)) continue;
-        let row=radio;
-        for(let i=0;i<8&&row;i++){ if((row.textContent||'').includes('回城')&&(row.textContent||'').includes('身上')) break; row=row.parentElement; }
-        if(!row) continue;
-        const head=(row.textContent||'').trim().split('身上')[0].trim();
-        const item=byName.get(head)||[...byName.values()].filter(i=>head.replace(/\s*\[\d+\]/g,'').startsWith(i.name.replace(/\s*\[\d+\]$/,''))).sort((a,b)=>b.name.length-a.name.length)[0];
-        if(!item) continue;
-        const itemCat=normalizeCat(item);
-        if(itemCat===cb.dataset.pqHlcat){ const headHole=(head.match(/\[(\d+)\]/)||[])[1]; names.add(nameWithHoles(headHole!=null?{...item,cardSlots:Number(headHole)}:item,itemCat==='equipment')); }
-      }
+      eachLootRow(items,(row,head,item,itemCat)=>{ if(itemCat!==cb.dataset.pqHlcat) return;
+        const headHole=(head.match(/\[(\d+)\]/)||[])[1];
+        names.add(nameWithHoles(headHole!=null?{...item,cardSlots:Number(headHole)}:item,itemCat==='equipment')); });
       try{
         const props=findDraftProps();
         const pack=await loadMapLootPack();
         const map=props?pack.maps.get(props.draft.lockMap):null;
-        if(map){
-          const seen=new Set(), pending=[...(map.spawns||[]),...(map.timed||[])].map(x=>x.monsterId);
-          for(const id of pending){
-            if(seen.has(id)) continue; seen.add(id);
-            const mon=pack.monsters.get(id); if(!mon) continue;
-            for(const sk of mon.skills||[]) if(sk.skill==='NPC_METAMORPHOSIS') pending.push(...(sk.vals||[]));
-            for(const d of mon.drops||[]){ const item=pack.items.get(d?.itemId); if(item&&normalizeCat(item)===cb.dataset.pqHlcat) names.add(nameWithHoles(item,cb.dataset.pqHlcat==='equipment')); }
-          }
-        }
+        if(map) eachMapLoot(pack,map,item=>{ if(normalizeCat(item)===cb.dataset.pqHlcat) names.add(nameWithHoles(item,cb.dataset.pqHlcat==='equipment')); });
       }catch(e){}
-      listEl.innerHTML=[...names].map(n=>`<span data-pq-goto="${esc(n)}" style="cursor:pointer;color:var(--roi-info,#165587);text-decoration:underline">${esc(n)}</span>`).join('、')||'清單裡沒有';
+      listEl.innerHTML=[...names].map(gotoLink).join('、')||'清單裡沒有';
     };
     tryRunMapClassify();
   }
   let lastCharKey='';
   setInterval(()=>{
+    if(document.hidden) return;
     const props=findDraftProps();
     const key=props?String(props.snap.character.id??props.snap.character.name):'';
     if(key&&lastCharKey&&key!==lastCharKey){
@@ -654,7 +678,7 @@ try {
       const btn=document.querySelector('#pq-auto-classify-btn'); if(btn) btn.textContent='自動篩選賣物';
     }
     if(key) lastCharKey=key;
-  },1000);
+  },2000);
 
   function injectMustPickAll(){
     if(document.querySelector('#pq-mustpick-all')) return;
@@ -681,10 +705,10 @@ try {
     const btn=document.createElement('button'); btn.type='button'; btn.textContent='雜物全選'; btn.className=sellBtn.className; btn.style.marginRight='8px';
     const list=document.createElement('div'); list.style.cssText='margin-top:6px;color:var(--roi-muted,#5b6b8c)';
     btn.onclick=async()=>{
-      const {items,recipes}=await loadPackIndex();
-      const matNames=new Set(recipes.flatMap(r=>r.mats.map(m=>items.get(m.itemId)?.name).filter(Boolean)));
-      for(const n of ['植物梗','毒魔菇芽孢','空瓶','空試管','酒精']) matNames.add(n);
-      const byName=new Map([...items.values()].map(i=>[i.name,i]));
+      let items,matNames;
+      try{ ({items,keepNames:matNames}=await loadPackIndex()); }
+      catch(e){ list.textContent='雜物全選失敗：'+(e?.message||e); return; }
+      const byName=byNameOf(items);
       const names=[];
       for(const cb of document.querySelectorAll('input[type="checkbox"]')){
         if(inAux(cb)) continue;
@@ -693,20 +717,20 @@ try {
         const head=aria.slice(3).trim();
         const item=byName.get(head)||[...byName.values()].filter(i=>head.startsWith(i.name.replace(/\s*\[\d+\]$/,''))).sort((a,b)=>b.name.length-a.name.length)[0];
         if(!item) continue;
-        const useful=matNames.has(item.name)||item.pet||['equipment','card','consumable','ammo'].includes(item.category)||/卡片|寵物|藥水/.test(item.name);
+        const useful=isUsefulItem(item,matNames)||/藥水/.test(item.name);
         if(useful) continue;
         if(!cb.checked) cb.click();
         names.push(head);
       }
-      list.innerHTML='已全選雜物 '+names.length+' 項：'+names.map(n=>`<span data-pq-goto="${esc(n)}" style="cursor:pointer;color:var(--roi-info,#165587);text-decoration:underline">${esc(n)}</span>`).join('、');
+      list.innerHTML='已全選雜物 '+names.length+' 項：'+names.map(gotoLink).join('、');
     };
     wrap.appendChild(btn); wrap.appendChild(list);
     sellBtn.parentElement.insertBefore(wrap,sellBtn);
   }
   let injectTimer=0;
-  new MutationObserver(()=>{ if(injectTimer) return; injectTimer=setTimeout(()=>{ injectTimer=0; injectKeepCraftUI(); injectMustPickAll(); injectJunkSelectAll(); },800); }).observe(document.body,{childList:true,subtree:true});
+  new MutationObserver(()=>{ if(injectTimer||document.hidden) return; if(document.querySelector('#pq-keep-craft-injected')&&document.querySelector('#pq-mustpick-all')&&document.querySelector('#pq-junk-select-all')) return; injectTimer=setTimeout(()=>{ injectTimer=0; injectKeepCraftUI(); injectMustPickAll(); injectJunkSelectAll(); },1500); }).observe(document.body,{childList:true,subtree:true});
   function renderDropWin(){
-    const prevDropScroll=dropWin.querySelector('[data-pq-drop-scroll]')?.scrollTop||0;
+    const prevDropScroll=qs(dropWin,'[data-pq-drop-scroll]')?.scrollTop||0;
     dropWin.style.display=state.dropWin?'block':'none'; dropWin.style.width=state.dropWinW+'px'; dropWin.style.height=state.dropWinH+'px';
     if(!state.dropWin) return;
     dropWin.innerHTML=`
@@ -727,17 +751,17 @@ try {
 
       </div>
       <div id="pq-drop-resize" title="拖曳改變大小" style="position:absolute;right:2px;bottom:2px;width:18px;height:18px;cursor:nwse-resize;color:#6ea8ff;font-size:14px;line-height:18px;text-align:center;user-select:none">◢</div>`;
-    dropWin.querySelector('#pq-drop-win-close').onclick=()=>{ state.dropWin=false; render(); };
-    for(const b of dropWin.querySelectorAll('[data-pq-dropcat]')) b.onclick=()=>{ state.dropCat=b.dataset.pqDropcat; render(); };
-    dropWin.querySelector('#pq-loot-reset').onclick=()=>{ state.loot.clear(); render(); };
-    dropWin.querySelector('#pq-drop-query').onclick=()=>state.loadDrops?.(true);
-    const ds=dropWin.querySelector('[data-pq-drop-scroll]'); if(ds&&prevDropScroll) ds.scrollTop=prevDropScroll;
+    qs(dropWin,'#pq-drop-win-close').onclick=()=>{ state.dropWin=false; render(); };
+    for(const b of qsa(dropWin,'[data-pq-dropcat]')) b.onclick=()=>{ state.dropCat=b.dataset.pqDropcat; render(); };
+    qs(dropWin,'#pq-loot-reset').onclick=()=>{ state.loot.clear(); render(); };
+    qs(dropWin,'#pq-drop-query').onclick=()=>state.loadDrops?.(true);
+    const ds=qs(dropWin,'[data-pq-drop-scroll]'); if(ds&&prevDropScroll) ds.scrollTop=prevDropScroll;
   }
   function render() {
     const ae0=document.activeElement;
     if(inAux(ae0)&&/INPUT|SELECT|TEXTAREA/.test(ae0.tagName)&&ae0.id!=='pq-search-q'&&ae0.id!=='pq-plus-import-file') return;
-    const prevResult=queryRoot.querySelector('#pq-search-result');
-    const prevCraft=queryRoot.querySelector('#pq-craft-result');
+    const prevResult=qs(queryRoot,'#pq-search-result');
+    const prevCraft=qs(queryRoot,'#pq-craft-result');
     const prevCraftScroll=prevCraft?prevCraft.scrollTop:0;
     const prevScroll=prevResult?prevResult.scrollTop:0;
     const prevFocus=document.activeElement?.id;
@@ -754,6 +778,8 @@ try {
       </select></div>
       ${state.mapClassifyStatus?`<div class="pq-dim">${esc(state.mapClassifyStatus)}</div>`:''}
       <div class="pq-row"><span>同帳號掛機</span><span>${state.characters.length ? `${running}/${state.characters.length} 隻` : '讀取中…'}</span></div>
+      <div class="pq-row"><label style="display:flex;align-items:center;gap:6px"><input id="pq-batch-edit" type="checkbox" ${localStorage.getItem('pq-batch-edit')==='1'?'checked':''}> 批量修改（掛機設定）</label></div>
+      <div class="pq-row"><label style="display:flex;align-items:center;gap:6px"><input id="pq-stop-notify" type="checkbox" ${state.stopNotify?'checked':''}> 分身停機通知</label></div>
       <div class="pq-row"><span>本次開啟</span><span><span id="pq-clock">${mins} 分鐘</span> <button id="pq-stats-reset" type="button">歸零重計</button></span></div>
       <div class="pq-sec">目前角色即時（讀戰鬥訊息）</div>
       <div class="pq-row"><span>Base EXP/h</span><b id="pq-bexp">0</b></div>
@@ -764,7 +790,7 @@ try {
       </div>
       <div>
       <details id="pq-alloc" class="pq-acc" ${state.allocOpen?'open':''}><summary>一鍵配點（只填寫，不自動套用）</summary>
-      <label style="display:flex;align-items:center;gap:6px;margin:4px 0">轉數 <input id="pq-rebirth" type="number" min="0" max="20" step="1" value="${state.rebirth}" style="width:64px;padding:5px;border-radius:7px;background:var(--roi-inset,#f4f6fa);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-edge,#b4c0da)"> 轉（每轉 +20 點，總點 ${budget()}）</label>
+      <label style="display:flex;align-items:center;gap:6px;margin:4px 0"><input id="pq-rebirth" type="checkbox" ${state.rebirth?'checked':''}> 已轉生（Lv99 總點 ${budget()}）</label>
       <select id="pq-preset" style="width:100%;padding:6px;border-radius:7px;background:var(--roi-inset,#f4f6fa);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-edge,#b4c0da)">${Object.keys(PRESETS).map(k=>`<option value="${esc(k)}" ${k===state.preset?'selected':''}>${esc(presetLabel(k))}</option>`).join('')}</select>
       <div class="pq-btns"><button id="pq-fill" type="button">填入自動配點表</button><button id="pq-preset-delete" type="button">刪除配點</button></div>
       <details id="pq-custom" ${state.customOpen?'open':''} style="margin-top:9px;background:var(--roi-inset,#f4f6fa);border:1px solid var(--roi-edge,#b4c0da);border-radius:8px;padding:7px 9px">
@@ -800,25 +826,25 @@ try {
       <div class="pq-sec">製作查詢</div>
       <div id="pq-craft-result" style="margin-top:4px;max-height:340px;overflow:auto">${state.craftResult||'<div class="pq-dim">頭飾工匠與鐵匠鍛造配方，輸入成品或材料查詢。</div>'}</div>
 `;
-    for(const btn of body.querySelectorAll('[data-pq-tab]')) btn.onclick=()=>{ state.tab=btn.dataset.pqTab; render(); };
-    const resetBtn=body.querySelector('#pq-stats-reset');
+    for(const btn of qsa(body,'[data-pq-tab]')) btn.onclick=()=>{ state.tab=btn.dataset.pqTab; render(); };
+    const resetBtn=qs(body,'#pq-stats-reset');
     if(resetBtn) resetBtn.onclick=()=>{ state.bexp=0; state.jexp=0; state.kills=0; startedAt=Date.now(); statsReady=false; updateRealtime(); };
-    const saveMapClassify=()=>{ try{GM_setValue('playpq-aux-map-classify',{enabled:state.mapClassifyEnabled,mode:state.mapClassifyMode});}catch{} };
-    body.querySelector('#pq-map-classify').onchange=e=>{ state.mapClassifyEnabled=e.target.checked; state.mapClassifyPending=''; state.mapClassifyStatus=state.mapClassifyEnabled?'已開啟，換圖後自動執行加上背包與本圖掉落':'已關閉'; saveMapClassify(); render(); };
-    body.querySelector('#pq-map-classify-mode').onchange=e=>{ state.mapClassifyMode=e.target.value==='store'?'store':'sell'; saveMapClassify(); };
-    body.querySelector('#pq-drop-win-toggle').onclick=()=>{ state.dropWin=!state.dropWin; render(); if(state.dropWin){ if(state.dropsMap!==state.activeMap) state.loadDrops?.(false);
-      if(!state.usefulNames) loadPackIndex().then(({items,recipes})=>{
-        const mats=new Set(recipes.flatMap(r=>r.mats.map(m=>items.get(m.itemId)?.name).filter(Boolean)));
-        state.usefulNames=new Set([...items.values()].filter(i=>mats.has(i.name)||i.pet||['equipment','card','consumable'].includes(i.category)||/卡片|寵物/.test(i.name)).map(i=>i.name));
+    const saveMapClassify=()=>gmSet('playpq-aux-map-classify',{enabled:state.mapClassifyEnabled,mode:state.mapClassifyMode});
+    qs(body,'#pq-map-classify').onchange=e=>{ state.mapClassifyEnabled=e.target.checked; state.mapClassifyPending=''; state.mapClassifyStatus=state.mapClassifyEnabled?'已開啟，換圖後自動執行加上背包與本圖掉落':'已關閉'; saveMapClassify(); render(); };
+    qs(body,'#pq-stop-notify').onchange=e=>{ state.stopNotify=e.target.checked; gmSet('playpq-aux-stop-notify',state.stopNotify); };
+    qs(body,'#pq-map-classify-mode').onchange=e=>{ state.mapClassifyMode=e.target.value==='store'?'store':'sell'; saveMapClassify(); };
+    qs(body,'#pq-drop-win-toggle').onclick=()=>{ state.dropWin=!state.dropWin; render(); if(state.dropWin){ if(state.dropsMap!==state.activeMap) state.loadDrops?.(false);
+      if(!state.usefulNames) loadPackIndex().then(({items,keepNames})=>{
+        state.usefulNames=new Set([...items.values()].filter(i=>isUsefulItem(i,keepNames)).map(i=>i.name));
         render();
       }).catch(()=>{});
     } };
     renderDropWin();
-    const nextResult=queryRoot.querySelector('#pq-search-result');
+    const nextResult=qs(queryRoot,'#pq-search-result');
     if(nextResult&&prevScroll) nextResult.scrollTop=prevScroll;
-    const nextCraft=queryRoot.querySelector('#pq-craft-result');
+    const nextCraft=qs(queryRoot,'#pq-craft-result');
     if(nextCraft&&prevCraftScroll) nextCraft.scrollTop=prevCraftScroll;
-    if(prevFocus==='pq-search-q'){ const inp=queryRoot.querySelector('#pq-search-q'); inp.focus(); inp.setSelectionRange(inp.value.length,inp.value.length); }
+    if(prevFocus==='pq-search-q'){ const inp=qs(queryRoot,'#pq-search-q'); inp.focus(); inp.setSelectionRange(inp.value.length,inp.value.length); }
     state.loadDrops=loadDrops;
     async function loadDrops(manual){
       if(state.dropsLoading) return; state.dropsLoading=true;
@@ -826,9 +852,8 @@ try {
     }
     async function loadDropsInner(manual){
       if(!manual&&state.activeMap){
-        try{ const cache=GM_getValue('playpq-aux-map-drops',{})||{};
-          if(cache[state.activeMap]?.length){ state.drops=cache[state.activeMap]; state.dropsMap=state.activeMap; render(); return; }
-        }catch{}
+        const cache=gmGet('playpq-aux-map-drops',{})||{};
+        if(cache[state.activeMap]?.length){ state.drops=cache[state.activeMap]; state.dropsMap=state.activeMap; render(); return; }
       }
       const btn=[...document.querySelectorAll('button')].find(b=>!inAux(b)&&b.textContent.includes('這張地圖會掉什麼'));
       if(!btn){ if(manual) alert('找不到「這張地圖會掉什麼」按鈕，請確認遊戲畫面在主畫面。'); return; }
@@ -853,7 +878,7 @@ try {
       }
       for(const d of state.drops) if(!d.category) d.category='其他';
       state.dropsMap=state.activeMap;
-      try{ const cache=GM_getValue('playpq-aux-map-drops',{})||{}; cache[state.activeMap]=state.drops; GM_setValue('playpq-aux-map-drops',cache); }catch{}
+      { const cache=gmGet('playpq-aux-map-drops',{})||{}; cache[state.activeMap]=state.drops; gmSet('playpq-aux-map-drops',cache); }
       const close=[...dialog.querySelectorAll('button')].find(b=>/關閉|✕|×/.test(b.textContent));
       if(close) close.click();
       await sleep(200);
@@ -863,53 +888,52 @@ try {
       if(!state.drops.length&&manual) alert('沒讀到掉落清單，請再按一次。');
       render();
     };
-    body.querySelector('#pq-alloc').ontoggle=e=>state.allocOpen=e.target.open;
+    qs(body,'#pq-alloc').ontoggle=e=>state.allocOpen=e.target.open;
     const runQuery=async()=>{ state.craftQ=state.searchQ; await searchItem(); await searchCraft(); };
-    const searchInput=queryRoot.querySelector('#pq-search-q');
+    const searchInput=qs(queryRoot,'#pq-search-q');
     searchInput.oninput=()=>{ state.searchQ=searchInput.value; state.craftQ=searchInput.value; };
     searchInput.onkeydown=e=>{ if(e.key==='Enter') runQuery(); };
-    queryRoot.querySelector('#pq-search-btn').onclick=runQuery;
-    for(const b of queryRoot.querySelectorAll('[data-pq-searchcat]')) b.onclick=()=>{ state.searchCat=b.dataset.pqSearchcat; render(); };
-    for(const el of queryRoot.querySelectorAll('[data-pq-jump]')) el.onclick=()=>{
+    qs(queryRoot,'#pq-search-btn').onclick=runQuery;
+    for(const b of qsa(queryRoot,'[data-pq-searchcat]')) b.onclick=()=>{ state.searchCat=b.dataset.pqSearchcat; render(); };
+    for(const el of qsa(queryRoot,'[data-pq-jump]')) el.onclick=()=>{
       state.searchQ=el.dataset.pqJump; state.craftQ=state.searchQ; state.searchCat=el.dataset.pqJumpcat||'items'; runQuery();
     };
-    body.querySelector('#pq-rebirth').onchange=e=>{ state.rebirth=Math.max(0,Math.min(20,Math.floor(Number(e.target.value))||0)); try{GM_setValue('playpq-aux-rebirth',state.rebirth);}catch{} render(); };
-    const presetSel=body.querySelector('#pq-preset'); presetSel.onchange=()=>state.preset=presetSel.value; if(!state.preset) state.preset=presetSel.value; body.querySelector('#pq-fill').onclick = () => fillAllocation(presetSel.value); updateRealtime();
-    body.querySelector('#pq-custom').ontoggle=e=>state.customOpen=e.target.open;
+    qs(body,'#pq-rebirth').onchange=e=>{ state.rebirth=e.target.checked?1:0; gmSet('playpq-aux-rebirth',state.rebirth); e.target.blur(); render(); };
+    const presetSel=qs(body,'#pq-preset'); presetSel.onchange=()=>state.preset=presetSel.value; if(!state.preset) state.preset=presetSel.value; qs(body,'#pq-fill').onclick = () => fillAllocation(presetSel.value); updateRealtime();
+    qs(body,'#pq-custom').ontoggle=e=>state.customOpen=e.target.open;
     const customCost=()=>{ const rows=customRows(); const c=rows.length?presetCost(rows):0;
-      body.querySelector('#pq-custom-cost').textContent=rows.length?`需 ${c}/${budget()} 點，自動產生 ${rows.length} 列順序${c>budget()?' ⚠超點':''}`:'填入終局屬性後自動產生順序'; };
-    for(const input of body.querySelectorAll('[data-pq-custom]')) input.onchange=()=>{ state.custom[input.dataset.pqCustom]=Math.max(1,Math.min(99,Math.floor(Number(input.value))||1)); input.value=state.custom[input.dataset.pqCustom]; customCost(); };
+      qs(body,'#pq-custom-cost').textContent=rows.length?`需 ${c}/${budget()} 點，自動產生 ${rows.length} 列順序${c>budget()?' ⚠超點':''}`:'填入終局屬性後自動產生順序'; };
+    for(const input of qsa(body,'[data-pq-custom]')) input.onchange=()=>{ state.custom[input.dataset.pqCustom]=clamp(Math.floor(Number(input.value))||1,1,99); input.value=state.custom[input.dataset.pqCustom]; customCost(); };
     customCost();
-    body.querySelector('#pq-custom-fill').onclick=()=>fillAllocation('__custom');
-    body.querySelector('#pq-custom-save').onclick=()=>{ const rows=customRows(); if(!rows.length){alert('請先填自訂終局屬性');return;}
+    qs(body,'#pq-custom-fill').onclick=()=>fillAllocation('__custom');
+    qs(body,'#pq-custom-save').onclick=()=>{ const rows=customRows(); if(!rows.length){alert('請先填自訂終局屬性');return;}
       const finals=Object.entries(state.custom).filter(([,v])=>v>1).map(([k,v])=>k+v).join('/');
       const name='自訂 '+finals;
-      try{ const prev=GM_getValue('playpq-aux-custom-presets',{}); const store=prev&&typeof prev==='object'?prev:{};
-        if(!(name in store)&&Object.keys(store).length>=20){ alert('自訂配點最多 20 筆，請先刪除舊的。'); return; }
-        GM_setValue('playpq-aux-custom-presets',{...store,[name]:rows}); }catch{}
+      const prev=gmGet('playpq-aux-custom-presets',{}); const store=prev&&typeof prev==='object'?prev:{};
+      if(!(name in store)&&Object.keys(store).length>=20){ alert('自訂配點最多 20 筆，請先刪除舊的。'); return; }
+      gmSet('playpq-aux-custom-presets',{...store,[name]:rows});
       PRESETS[name]=rows;
       state.preset=name; render(); alert('已存成配點：'+name); };
-    body.querySelector('#pq-preset-delete').onclick=()=>{
+    qs(body,'#pq-preset-delete').onclick=()=>{
       const name=presetSel.value; let custom={};
-      try{ custom=GM_getValue('playpq-aux-custom-presets',{})||{}; }catch{}
+      custom=gmGet('playpq-aux-custom-presets',{})||{};
       if(!confirm(`刪除配點「${name}」？可在設定按還原預設找回內建配點。`)) return;
       delete custom[name]; delete PRESETS[name];
-      try{ GM_setValue('playpq-aux-custom-presets',custom);
-        const hidden=GM_getValue('playpq-aux-hidden-presets',[])||[];
-        if(name in BUILTIN_PRESETS&&!hidden.includes(name)) GM_setValue('playpq-aux-hidden-presets',[...hidden,name]);
-      }catch{}
+      gmSet('playpq-aux-custom-presets',custom);
+      const hidden=gmGet('playpq-aux-hidden-presets',[])||[];
+      if(name in BUILTIN_PRESETS&&!hidden.includes(name)) gmSet('playpq-aux-hidden-presets',[...hidden,name]);
       state.preset=''; render();
     };
-    body.querySelector('#pq-plus-export').onclick = exportJson;
-    body.querySelector('#pq-restore-presets').onclick=()=>{
+    qs(body,'#pq-plus-export').onclick = exportJson;
+    qs(body,'#pq-restore-presets').onclick=()=>{
       if(!confirm('還原預設配點？自訂配點會被清除，內建配點全部回來。')) return;
       for(const name of Object.keys(PRESETS)) delete PRESETS[name];
       Object.assign(PRESETS,JSON.parse(JSON.stringify(BUILTIN_PRESETS)));
-      try{ GM_setValue('playpq-aux-custom-presets',{}); GM_setValue('playpq-aux-hidden-presets',[]); }catch{}
+      gmSet('playpq-aux-custom-presets',{}); gmSet('playpq-aux-hidden-presets',[]);
       state.preset=''; render();
     };
-    const importFile=body.querySelector('#pq-plus-import-file');
-    body.querySelector('#pq-plus-import').onclick = () => importFile.click();
+    const importFile=qs(body,'#pq-plus-import-file');
+    qs(body,'#pq-plus-import').onclick = () => importFile.click();
     importFile.onchange = () => { if(importFile.files[0]) importJson(importFile.files[0]); };
   }
 
@@ -939,7 +963,7 @@ try {
       }
       if (!Object.keys(valid).length) throw new Error('配點資料格式不符');
       Object.assign(PRESETS, valid);
-      try { const prev=GM_getValue('playpq-aux-custom-presets',{}); GM_setValue('playpq-aux-custom-presets', { ...(prev&&typeof prev==='object'?prev:{}), ...valid }); } catch {}
+      { const prev=gmGet('playpq-aux-custom-presets',{}); gmSet('playpq-aux-custom-presets', { ...(prev&&typeof prev==='object'?prev:{}), ...valid }); }
       render();
       alert(`已匯入 ${Object.keys(valid).length} 套配點`);
     } catch (e) { alert('匯入失敗：' + (e?.message || e)); }
@@ -953,7 +977,7 @@ try {
     const prev = new Map(state.characters.map(c => [Number(c.id), c]));
     for (const c of characters) {
       const before = prev.get(Number(c.id));
-      if (before?.running && !c.running) notify('🚨 停機提醒', `${c.name || c.id} 已停止掛機`);
+      if (state.stopNotify && before?.running && !c.running) notify('🚨 停機提醒', `${c.name || c.id} 已停止掛機`);
     }
     state.characters = characters;
     state.error = '';
@@ -1018,8 +1042,8 @@ try {
     } finally { polling = false; }
   }
 
-
   function updateRealtime(){
+    if(document.hidden) return;
     const hrs=Math.max((Date.now()-startedAt)/3600000,1/3600);
     const set=(id,v)=>{const el=document.getElementById(id); if(el&&el.textContent!==v) el.textContent=v;};
     const sec=Math.floor((Date.now()-startedAt)/1000);
@@ -1038,6 +1062,7 @@ try {
       if(seenText.has(text)) continue;
       seenText.add(text);
       if(seenText.size>5000){ let n=1000; for(const old of seenText){ seenText.delete(old); if(--n<=0) break; } }
+      if(!text.includes('成功擊敗')&&!text.includes('撿取物品')&&!text.includes('Base EXP')) continue;
       if(!statsReady){ if(text.includes('成功擊敗')){ statsReady=true; startedAt=Date.now(); } else continue; }
       if(text.includes('成功擊敗')) state.kills++;
       const loot=text.match(/撿取物品：(.+?)\s*×\s*([\d,]+)/);
@@ -1051,7 +1076,7 @@ try {
   setInterval(updateRealtime,1000);
   render();
   poll(true);
-  setInterval(() => { poll(); const ae=document.activeElement; if(!(inAux(ae)&&/INPUT|SELECT|TEXTAREA/.test(ae.tagName))) render(); }, 10000);
+  setInterval(() => { poll(); if(document.hidden||!body.offsetParent) return; const ae=document.activeElement; if(!(inAux(ae)&&/INPUT|SELECT|TEXTAREA/.test(ae.tagName))) render(); }, 10000);
 })();
 } catch (e) { console.warn('輔助模組啟動失敗', e); }
 
@@ -1127,6 +1152,7 @@ try {
     }
     return result;
   }
+  const idKeyOk = (id) => /^[1-9]\d*$/.test(id) && Number(id) <= 1e9;
   function validateWords(value) {
     if (!Array.isArray(value) || value.length > 500 || value.some((word) => typeof word !== 'string' || word.length > 80)) {
       throw Error('貴重詞清單格式或長度不符');
@@ -1146,7 +1172,7 @@ try {
       const entries = Object.entries(value[field]);
       if (entries.length > 5000) throw Error('倉庫鎖定資料超過上限');
       for (const [id, reason] of entries) {
-        if (!/^[1-9]\d*$/.test(id) || Number(id) > 1e9) throw Error('倉庫道具 ID 格式不符');
+        if (!idKeyOk(id)) throw Error('倉庫道具 ID 格式不符');
         if (field === 'marks' ? !['lock', 'neutral'].includes(reason) : typeof reason !== 'string' || reason.length > 256) {
           throw Error('倉庫鎖定原因格式不符');
         }
@@ -1157,7 +1183,7 @@ try {
       if (!isPlainRecord(value.pins)) throw Error('倉庫自選資料格式不符');
       const entries = Object.entries(value.pins);
       if (entries.length > 5000 || entries.some(([id, name]) =>
-        !/^[1-9]\d*$/.test(id) || Number(id) > 1e9 || typeof name !== 'string' || !name.trim() || name.length > 160)) {
+        !idKeyOk(id) || typeof name !== 'string' || !name.trim() || name.length > 160)) {
         throw Error('倉庫自選物品格式或數量不符');
       }
       result.pins = Object.fromEntries(entries);
@@ -1171,14 +1197,8 @@ try {
   }
   function readValidatedSetting(key, validate, fallback, json = false) {
     try {
-      let value = GM_getValue(key, undefined);
-      if (value === undefined) return fallback;
-      if (json && typeof value === 'string') {
-        if (value.length > MAX_BACKUP_BYTES) return fallback;
-        value = JSON.parse(value);
-      }
-      checkDataTree(value);
-      return validate(value);
+      const value = GM_getValue(key, undefined);
+      return value === undefined ? fallback : validateStoredValue(value, validate, json);
     } catch { return fallback; }
   }
   // 遠端（其他分頁）送來的值與寫入前使用同一組驗證；JSON 字串先檢查大小再解析。
@@ -1202,7 +1222,7 @@ try {
     if (!isPlainRecord(value) || Object.keys(value).length > 3500) throw Error('道具快取超過上限');
     const result = {};
     for (const [id, info] of Object.entries(value)) {
-      if (!/^[1-9]\d*$/.test(id) || Number(id) > 1e9 || !isPlainRecord(info)) continue;
+      if (!idKeyOk(id) || !isPlainRecord(info)) continue;
       const item = {};
       for (const key of ['name', 'desc']) {
         if (typeof info[key] === 'string' && info[key].length <= (key === 'name' ? 160 : 1200)) item[key] = info[key];
@@ -1211,30 +1231,6 @@ try {
         if (Number.isFinite(info[key]) && info[key] >= 0 && info[key] <= 1e6) item[key] = info[key];
       }
       result[id] = item;
-    }
-    return result;
-  }
-  function validateCategoryProfiles(value) {
-    if (!isPlainRecord(value) || Object.keys(value).length > 128) throw Error('分類設定超過上限');
-    const result = {};
-    for (const [id, profile] of Object.entries(value)) {
-      if (id.length > 80 || !isPlainRecord(profile) || typeof profile.enabled !== 'boolean' || !isPlainRecord(profile.modes)) throw Error('角色分類設定格式不符');
-      const modes = {};
-      for (const cat of ['consumable', 'equipment', 'card', 'other']) {
-        if (!['off', 'store', 'priority', 'valuable'].includes(profile.modes[cat])) throw Error('道具分類處理方式不符');
-        modes[cat] = profile.modes[cat];
-      }
-      const usedMapToggle = typeof profile.currentMap === 'string' && /^[\w-]{1,80}$/.test(profile.currentMap);
-      result[id] = { enabled: profile.enabled || usedMapToggle, modes };
-    }
-    return result;
-  }
-  // 讀取用：略過格式不符的角色項目，保留其他角色；寫入前仍以嚴格版驗證。
-  function salvageCategoryProfiles(value) {
-    if (!isPlainRecord(value)) throw Error('分類設定格式不符');
-    const result = {};
-    for (const [id, profile] of Object.entries(value).slice(0, 128)) {
-      try { Object.assign(result, validateCategoryProfiles({ [id]: profile })); } catch { /* Preserve other valid profiles. */ }
     }
     return result;
   }
@@ -1276,7 +1272,10 @@ try {
       throw Error(failed.length ? '寫入失敗且部分設定無法還原，請檢查儲存權限' : '寫入失敗，已還原原設定');
     }
   }
-  const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  const { page, nativeFetch, clean, visible, sleep, element, SLOTS_MAP, legendOf, setTone, clamp, gmGet, gmSet } = PQ;
+  const ITEM_INFO_SEL = 'button[aria-label$="的物品資訊"]';
+  const WAREHOUSE_GROUP_SEL = '[role="group"][aria-label="倉庫"]';
+  const ITEM_TABPANEL_SEL = '[role="tabpanel"][aria-label="道具"]';
   if (page.top !== page.self) return;
 
   const TIMING = Object.freeze({
@@ -1300,28 +1299,14 @@ try {
     if (debugEnabled()) console.debug('[ROI ' + scope + ']', ...details);
   }
 
-  function element(tag, content, style) {
-    const node = document.createElement(tag);
-    if (content != null) node.textContent = content;
-    if (style) node.style.cssText = style;
-    return node;
-  }
-
   const rareLimit = 100;
-  const nonAsciiRx = /[^\x20-\x7E]/;
-  const clean = (s) => {
-    const str = String(s || '');
-    if (!str) return '';
-    return (nonAsciiRx.test(str) ? str.normalize('NFKC') : str).replace(/\s+/g, ' ').trim();
-  };
-  const visible = (el) => Boolean(el && el.isConnected && !el.closest('[hidden],[inert],[aria-hidden="true"]') && el.getClientRects().length > 0);
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const DAY_COLORS = ['#006d65', '#7900b8', '#243cc9', '#a74700', '#b40092', '#172dcc', '#006d20', '#bc2222', '#785800', '#b00057'];
   const NIGHT_COLORS = ['#00e5d0', '#d48aff', '#90a8ff', '#ffae3d', '#ff63df', '#87bcff', '#5fea83', '#ff7070', '#ffe05a', '#ff78b6'];
 
+  const moneyDigits = (numOrStr) => Math.max(1, String(numOrStr).replace(/[^\d]/g, '').replace(/^0+(?=\d)/, '').length);
   function applyMoneyColor(el, numOrStr) {
-    const digits = Math.max(1, String(numOrStr).replace(/[^\d]/g, '').replace(/^0+(?=\d)/, '').length);
+    const digits = moneyDigits(numOrStr);
     const dStr = String(digits);
     if (el.dataset.roiDigit === dStr && el.classList.contains('roi-mc-text')) return;
     const idx = Math.min(digits, DAY_COLORS.length) - 1;
@@ -1331,7 +1316,7 @@ try {
     el.style.setProperty('--roi-mn', NIGHT_COLORS[idx]);
   }
   const getMoneyColorVars = (numOrStr) => {
-    const digits = Math.max(1, String(numOrStr).replace(/[^\d]/g, '').replace(/^0+(?=\d)/, '').length);
+    const digits = moneyDigits(numOrStr);
     const idx = Math.min(digits, DAY_COLORS.length) - 1;
     return `--roi-mc:${DAY_COLORS[idx]};--roi-mn:${NIGHT_COLORS[idx]};`;
   };
@@ -1346,28 +1331,21 @@ try {
     return txt;
   }
 
-  const SLOTS_RAW = {
-    1: '1119,1123,1146,1148,1157,1160,1175,1222,1245,1252,1255,1270,1306,1357,1360,1371,1376,1377,1387,1417,1420,1421,1422,1457,1463,1476,1513,1517,1524,1535,1552,1558,1561,1610,1618,1620,1629,1713,1714,1721,1730,1731,1732,1733,1737,1741,1809,1811,1815,1908,1909,1911,1957,1958,1960,1973,2000,2005,2102,2104,2106,2108,2113,2114,2115,2116,2123,2124,2125,2133,2138,2209,2217,2221,2225,2227,2229,2231,2233,2302,2304,2306,2308,2310,2311,2313,2315,2317,2318,2319,2320,2322,2324,2326,2329,2331,2333,2336,2340,2342,2345,2353,2355,2357,2364,2365,2366,2367,2402,2404,2406,2412,2416,2420,2421,2422,2424,2440,2502,2504,2506,2512,2513,2514,2515,2521,2524,2527,2528,2530,2531,2607,2621,2622,2624,2625,2626,2627,2628,2701,2702,2703,2716,2718,5093,5108,5119,5120,5123,5125,5141,5160,5162,5169,5171,5173,5174,5177,5243,5398,5399,13003,13008,13012,13015,13017,13404,13421,18539',
-    2: '1110,1113,1120,1122,1126,1128,1147,1151,1154,1158,1162,1176,1210,1213,1216,1219,1226,1246,1250,1253,1284,1285,1311,1354,1358,1361,1375,1451,1454,1458,1460,1464,1507,1510,1514,1519,1551,1560,1564,1572,1573,1604,1607,1611,1622,1646,1707,1710,1715,1716,1723,1745,1803,1805,1810,1812,1903,1905,1952,1954,1972,13004,13013,13034,13405,16000,16001',
-    3: '1101,1104,1107,1111,1114,1116,1125,1127,1152,1155,1189,1201,1204,1207,1211,1214,1217,1220,1251,1301,1351,1355,1401,1404,1407,1452,1455,1461,1501,1504,1508,1511,1520,1544,1550,1601,1605,1608,1701,1704,1708,1711,1801,1806,1818,1819,1820,1821,1901,1904,1906,1925,1950,13011,13027',
-    4: '1105,1108,1117,1202,1205,1208,1264,1302,1352,1402,1405,1408,1502,1505,1602,1702,1705,1802,1822,1951,13035'
-  };
-  const SLOTS_MAP = new Map();
-  for (const [s, ids] of Object.entries(SLOTS_RAW)) ids.split(',').forEach((id) => SLOTS_MAP.set(Number(id), Number(s)));
-
   const WLV_RAW = {
-    1: '1101,1102,1104,1105,1107,1108,1116,1117,1201,1202,1204,1205,1207,1208,1301,1302,1401,1402,1404,1405,1407,1408,1501,1502,1504,1505,1601,1602,1701,1702,1704,1705,1901,1950,1951',
-    2: '1110,1111,1113,1114,1122,1123,1125,1128,1151,1152,1154,1155,1210,1211,1213,1214,1216,1217,1219,1220,1250,1251,1351,1352,1354,1355,1451,1452,1454,1455,1460,1461,1507,1508,1510,1511,1519,1520,1550,1604,1605,1607,1608,1707,1708,1710,1711,1713,1715,1801,1802,1903,1904,1905,1906,1952,1954',
-    4: '1124,1130,1131,1132,1133,1135,1136,1138,1140,1141,1163,1164,1165,1166,1167,1168,1170,1175,1176,1223,1228,1229,1230,1231,1232,1233,1234,1235,1236,1237,1239,1241,1242,1261,1262,1263,1265,1268,1269,1270,1304,1306,1307,1311,1363,1364,1365,1366,1370,1371,1375,1376,1377,1387,1413,1415,1417,1420,1421,1422,1466,1468,1469,1470,1471,1473,1474,1476,1477,1478,1523,1524,1525,1527,1535,1557,1559,1560,1572,1573,1613,1614,1616,1620,1625,1626,1629,1630,1646,1648,1720,1722,1724,1734,1737,1741,1745,1807,1814,1815,1911,1918,1920,1962,1964,1969,1970,1972,1973,2000,2001,2004,2005,13001,13002,13017,13027,13034,13035,16000,16001'
+    1: '1101,1102,1104,1105,1107,1108,1116,1117,1201,1202,1204,1205,1207,1208,1247,1248,1249,1264,1301,1302,1351,1352,1401,1402,1404,1405,1407,1408,1501,1502,1504,1505,1601,1602,1701,1702,1704,1705,1801,1802,1901,1950,1951,13000,13011',
+    2: '1110,1111,1113,1114,1122,1125,1151,1152,1154,1155,1189,1210,1211,1213,1214,1216,1217,1250,1251,1307,1354,1355,1451,1452,1454,1455,1457,1458,1507,1508,1510,1511,1519,1520,1550,1604,1605,1607,1608,1707,1708,1710,1711,1803,1805,1806,1903,1904,1905,1906,1952,1954,13008,13012,13013,13034,13035,13046',
+    3: '1123,1124,1128,1163,1219,1220,1239,1262,1304,1306,1311,1375,1387,1417,1460,1461,1560,1572,1573,1613,1614,1620,1625,1626,1630,1646,1713,1715,1734,1745,1807,1911,2005,16000,16001',
+    4: '1130,1131,1132,1133,1135,1136,1138,1140,1141,1148,1164,1165,1166,1167,1168,1170,1175,1176,1223,1228,1229,1230,1231,1232,1233,1234,1235,1236,1237,1241,1242,1261,1263,1265,1268,1269,1270,1271,1363,1364,1365,1366,1368,1369,1370,1371,1376,1377,1413,1415,1420,1421,1422,1466,1468,1469,1470,1471,1473,1474,1476,1477,1478,1523,1524,1525,1527,1528,1535,1557,1558,1559,1561,1565,1616,1629,1648,1720,1722,1724,1737,1740,1741,1814,1815,1918,1920,1926,1962,1964,1969,1970,1972,1973,1979,2000,2001,2004,13001,13002,13009,13017,13027,13028,13404,13405'
   };
   const WLV_MAP = new Map();
   for (const [lv, ids] of Object.entries(WLV_RAW)) ids.split(',').forEach((id) => WLV_MAP.set(Number(id), Number(lv)));
 
   const HEAD_SUB_RAW = {
-    headMid: '2201,2203,2205,2212,2239,2242,2243,2263,2276,2286,2291,2296,5014,5043,5068,5074,5085,5104,5175',
-    headLow: '2218,2241,2262,2265,2266,2267,2268,2269,2270,5004,5053,5096,5107,5113',
+    headMid: '2201,2202,2203,2205,2212,2239,2242,2243,2263,2276,2286,2291,2296,5014,5043,5068,5074,5085,5104,5175',
+    headLow: '2218,2241,2262,2265,2266,2267,2268,2269,2270,5004,5096,5107,5113',
     'headTop+headMid': '2224,2225,5091,5092,5093,5094,5121,5169,5177,5243',
     'headMid+headLow': '2278,2281,2288,2292,2297,5005,5086,5087,5088,5089,5090,5176',
+    'headTop+headLow': '5053',
     'headTop+headMid+headLow': '2264,5046'
   };
   const HEAD_SUB_MAP = new Map();
@@ -1438,44 +1416,61 @@ try {
     '1hSword': '單手劍', '2hSword': '雙手劍', dagger: '短劍', katar: '拳刃', '1hAxe': '單手斧', '2hAxe': '雙手斧',
     '1hSpear': '單手矛', '2hSpear': '雙手矛', mace: '鈍器', book: '書', staff: '手杖', '2hStaff': '雙手杖',
     bow: '弓', knuckle: '拳套', instrument: '樂器', whip: '鞭子',
-    headTop: '頭上', headMid: '頭中', headLow: '頭下', 'headTop+headMid': '頭上＋頭中', 'headMid+headLow': '頭中＋頭下', 'headTop+headMid+headLow': '頭上＋中＋下',
+    headTop: '頭上', headMid: '頭中', headLow: '頭下', 'headTop+headMid': '頭上＋頭中', 'headMid+headLow': '頭中＋頭下', 'headTop+headLow': '頭上＋頭下', 'headTop+headMid+headLow': '頭上＋中＋下',
     armor: '鎧甲', shield: '副手盾牌', garment: '披肩', shoes: '鞋子', accessory: '飾品',
     other: '其他'
   };
 
   const CAT_SUBS = {
     weapon: ['1hSword', '2hSword', 'dagger', 'katar', 'bow', 'staff', '2hStaff', 'mace', '1hSpear', '2hSpear', '1hAxe', '2hAxe', 'knuckle', 'book', 'instrument', 'whip'],
-    armor: ['headTop', 'headMid', 'headLow', 'headTop+headMid', 'headMid+headLow', 'headTop+headMid+headLow', 'armor', 'shield', 'garment', 'shoes', 'accessory']
+    armor: ['headTop', 'headMid', 'headLow', 'headTop+headMid', 'headMid+headLow', 'headTop+headLow', 'headTop+headMid+headLow', 'armor', 'shield', 'garment', 'shoes', 'accessory']
   };
 
+  // ID 區間分類表：[起, 迄, cat, sub]，依序比對（順序即語意）；sub=null 表示頭部動態子類
+  const ITEM_RANGES = [
+    [4001, 4999, 'card'], [1116, 1117, 'weapon', '2hSword'], [1150, 1199, 'weapon', '2hSword'],
+    [1100, 1149, 'weapon', '1hSword'], [13400, 13499, 'weapon', '1hSword'],
+    [1200, 1249, 'weapon', 'dagger'], [13000, 13099, 'weapon', 'dagger'],
+    [1250, 1299, 'weapon', 'katar'], [1300, 1349, 'weapon', '1hAxe'], [1350, 1399, 'weapon', '2hAxe'],
+    [1410, 1411, 'weapon', '2hSpear'], [1450, 1471, 'weapon', '2hSpear'], [1474, 1499, 'weapon', '2hSpear'],
+    [1400, 1449, 'weapon', '1hSpear'], [1472, 1473, 'weapon', '2hStaff'], [2000, 2099, 'weapon', '2hStaff'],
+    [1500, 1549, 'weapon', 'mace'], [16000, 16099, 'weapon', 'mace'],
+    [1550, 1599, 'weapon', 'book'], [1600, 1699, 'weapon', 'staff'], [1700, 1749, 'weapon', 'bow'],
+    [1750, 1799, 'consumable', 'other'], [1800, 1899, 'weapon', 'knuckle'],
+    [1900, 1949, 'weapon', 'instrument'], [1950, 1999, 'weapon', 'whip'],
+    [2100, 2199, 'armor', 'shield'],
+    [2200, 2299, 'armor', null], [5000, 5999, 'armor', null], [18500, 18999, 'armor', null],
+    [2300, 2399, 'armor', 'armor'], [2400, 2499, 'armor', 'shoes'],
+    [2500, 2599, 'armor', 'garment'], [2600, 2999, 'armor', 'accessory'],
+    [501, 699, 'consumable', 'other'], [12000, 12300, 'consumable', 'other'],
+  ];
+  let packItemDefs = null;
+  function classifyPackItem(def) {
+    if (def.category === 'card') return { cat: 'card' };
+    if (def.category === 'consumable' || def.category === 'ammo') return { cat: 'consumable', sub: 'other' };
+    if (def.category !== 'equipment') return { cat: 'material', sub: 'other' };
+    if (def.weaponType) return { cat: 'weapon', sub: def.weaponType };
+    const slots = Array.isArray(def.slots) ? def.slots : [];
+    const head = ['headTop', 'headMid', 'headLow'].filter((s) => slots.includes(s)).join('+');
+    return { cat: 'armor', sub: head || (slots.some((s) => s.startsWith('accessory')) ? 'accessory' : slots[0]) };
+  }
+  function usePackItemDefs(items) {
+    packItemDefs = items;
+    for (const [id, def] of items) {
+      if (def.category !== 'equipment') continue;
+      if (Number.isSafeInteger(def.cardSlots)) SLOTS_MAP.set(id, def.cardSlots);
+      if (Number.isSafeInteger(def.weaponLevel)) WLV_MAP.set(id, def.weaponLevel);
+    }
+  }
   function classifyItem(id, name = '') {
     const numId = Number(id);
     if (name) ITEM_NAME_CACHE.set(numId, name);
-    if ((numId >= 4001 && numId <= 4999) || name.endsWith('卡片')) return { cat: 'card' };
-    if (numId === 1116 || numId === 1117 || (numId >= 1150 && numId <= 1199)) return { cat: 'weapon', sub: '2hSword' };
-    if ((numId >= 1100 && numId <= 1149) || (numId >= 13400 && numId <= 13499)) return { cat: 'weapon', sub: '1hSword' };
-    if ((numId >= 1200 && numId <= 1249) || (numId >= 13000 && numId <= 13099)) return { cat: 'weapon', sub: 'dagger' };
-    if (numId >= 1250 && numId <= 1299) return { cat: 'weapon', sub: 'katar' };
-    if (numId >= 1300 && numId <= 1349) return { cat: 'weapon', sub: '1hAxe' };
-    if (numId >= 1350 && numId <= 1399) return { cat: 'weapon', sub: '2hAxe' };
-    if (numId === 1410 || numId === 1411 || (numId >= 1450 && numId <= 1499 && numId !== 1472 && numId !== 1473)) return { cat: 'weapon', sub: '2hSpear' };
-    if (numId >= 1400 && numId <= 1449) return { cat: 'weapon', sub: '1hSpear' };
-    if (numId === 1472 || numId === 1473 || (numId >= 2000 && numId <= 2099)) return { cat: 'weapon', sub: '2hStaff' };
-    if ((numId >= 1500 && numId <= 1549) || (numId >= 16000 && numId <= 16099)) return { cat: 'weapon', sub: 'mace' };
-    if (numId >= 1550 && numId <= 1599) return { cat: 'weapon', sub: 'book' };
-    if (numId >= 1600 && numId <= 1699) return { cat: 'weapon', sub: 'staff' };
-    if (numId >= 1700 && numId <= 1749) return { cat: 'weapon', sub: 'bow' };
-    if (numId >= 1750 && numId <= 1799) return { cat: 'consumable', sub: 'other' };
-    if (numId >= 1800 && numId <= 1899) return { cat: 'weapon', sub: 'knuckle' };
-    if (numId >= 1900 && numId <= 1949) return { cat: 'weapon', sub: 'instrument' };
-    if (numId >= 1950 && numId <= 1999) return { cat: 'weapon', sub: 'whip' };
-    if (numId >= 2100 && numId <= 2199) return { cat: 'armor', sub: 'shield' };
-    if ((numId >= 2200 && numId <= 2299) || (numId >= 5000 && numId <= 5999) || (numId >= 18500 && numId <= 18999)) return { cat: 'armor', sub: HEAD_SUB_MAP.get(numId) || 'headTop' };
-    if (numId >= 2300 && numId <= 2399) return { cat: 'armor', sub: 'armor' };
-    if (numId >= 2400 && numId <= 2499) return { cat: 'armor', sub: 'shoes' };
-    if (numId >= 2500 && numId <= 2599) return { cat: 'armor', sub: 'garment' };
-    if (numId >= 2600 && numId <= 2999) return { cat: 'armor', sub: 'accessory' };
-    if ((numId >= 501 && numId <= 699) || (numId >= 12000 && numId <= 12300)) return { cat: 'consumable', sub: 'other' };
+    const def = packItemDefs?.get(numId);
+    if (def) return classifyPackItem(def);
+    if (name.endsWith('卡片')) return { cat: 'card' };
+    for (const [lo, hi, cat, sub] of ITEM_RANGES) {
+      if (numId >= lo && numId <= hi) return sub === undefined ? { cat } : { cat, sub: sub ?? (HEAD_SUB_MAP.get(numId) || 'headTop') };
+    }
     return { cat: 'material', sub: 'other' };
   }
 
@@ -1484,7 +1479,7 @@ try {
     if (el.closest('[data-roi-market-browser], table.roi-market-table')) return true;
     const fs = el.closest('fieldset');
     if (fs) {
-      const leg = [...fs.children].find((c) => c.tagName === 'LEGEND');
+      const leg = legendOf(fs);
       if (leg && /的攤位|搜尋所有城鎮的攤位|我的攤位/.test(clean(roiPriceText(leg)))) return true;
     }
     return false;
@@ -1924,7 +1919,7 @@ try {
 
   function findTownSearchUI(visibleOnly = false) {
     for (const f of document.querySelectorAll('fieldset')) {
-      const leg = [...f.children].find((c) => c.tagName === 'LEGEND');
+      const leg = legendOf(f);
       if (!leg || clean(roiPriceText(leg)) !== '搜尋所有城鎮的攤位') continue;
       for (const form of f.querySelectorAll('form')) {
         const inp = form.querySelector('input[type="text"],input[type="search"],input:not([type])');
@@ -2252,11 +2247,20 @@ try {
     } catch {}
   }
 
-  const pollFetch = page.fetch.bind(page);
+  const pollFetch = nativeFetch;
   let detailRequest = 0;
   // 頁面（遊戲）發出的 fetch 進行中／已完成數；腳本自己的輪詢走 pollFetch，不計入。
   // events：每個遊戲請求完成時發 'settled'（detail: path/method/status），全隊移動等流程用來取代固定等待。
   const pageNet = { inFlight: 0, settled: 0, events: new EventTarget() };
+  // 遊戲的 POST 會附上設定版本，伺服器據此判斷用戶端是否過舊；腳本送指令時沿用遊戲實際送出的值。
+  const configLevelHeader = 'x-ro-config-level';
+  let gameConfigLevel = '11';
+  function learnConfigLevel(headers) {
+    try {
+      const v = String((typeof headers?.get === 'function' ? headers.get(configLevelHeader) : headers?.[configLevelHeader]) ?? '');
+      if (/^\d{1,4}$/.test(v)) gameConfigLevel = v;
+    } catch {}
+  }
 
   try {
     const origFetch = page.fetch;
@@ -2267,6 +2271,7 @@ try {
         const isDetail = /^\/api\/characters\/\d+$/.test(path);
         const request = isDetail ? ++detailRequest : 0;
         const method = String(args[1]?.method || args[0]?.method || 'GET').toUpperCase();
+        if (method === 'POST') learnConfigLevel(args[1]?.headers ?? args[0]?.headers);
         const storageAttempt = path === '/api/storage' && method === 'GET' && !warehouseRefreshAttempt?.claimed
           ? warehouseRefreshAttempt : null;
         if (storageAttempt) storageAttempt.claimed = true;
@@ -2752,7 +2757,7 @@ try {
     const items = [];
     for (const cb of field.querySelectorAll('li input[type="checkbox"]:checked')) {
       const li = cb.closest('li'), id = warehouseItemId(li);
-      const name = clean(li.querySelector('button[aria-label$="的物品資訊"]')?.textContent);
+      const name = clean(li.querySelector(ITEM_INFO_SEL)?.textContent);
       const num = li.querySelector('input[type="number"]');
       const qty = num ? Number(num.value) : Number(clean(li.textContent).match(/×\s*([\d,]+)/)?.[1]?.replace(/,/g,''));
       if (!id || !name || !visible(li) || cb.disabled || !Number.isSafeInteger(qty) || qty < 1) throw Error('待售物品或數量無法核對。');
@@ -2804,7 +2809,7 @@ try {
         document.hidden || document.querySelector('dialog[open]')) return;
     const classic = [...document.querySelectorAll('fieldset > legend')].filter(legend =>
       /^倉庫(?:\s*[（(]|$)/.test(clean(legend.textContent))).map(legend => legend.parentElement);
-    const grids = [...document.querySelectorAll('[role="group"][aria-label="倉庫"]')].map(grid => grid.parentElement);
+    const grids = [...document.querySelectorAll(WAREHOUSE_GROUP_SEL)].map(grid => grid.parentElement);
     for (const panel of [...classic, ...grids]) {
       const refresh = [...panel.querySelectorAll('button')].find(button =>
         clean(button.textContent) === '重新整理' && visible(button) && !button.disabled &&
@@ -2842,7 +2847,7 @@ try {
     };
     label.append(checkbox, ' 不再顯示這則提示');
     notice.append(label);
-    field.querySelector(':scope > legend').after(notice);
+    legendOf(field).after(notice);
   }
 
   function refreshWarehouse(rescanCustom = false, changedRows = null) {
@@ -2850,7 +2855,7 @@ try {
     const candidates = changedRows ? new Set([...changedRows].map(li => li.closest('fieldset'))) : document.querySelectorAll('fieldset');
     const fields = [...candidates].filter((f) => {
       if (!f?.isConnected) return false;
-      const leg = [...f.children].find((c) => c.tagName === 'LEGEND');
+      const leg = legendOf(f);
       return leg && /^倉庫(?:\s*[（(]|$)/.test(clean(leg.textContent)) && visible(f);
     });
     for (const f of fields) {
@@ -2903,7 +2908,7 @@ try {
               const currentVerb = clean(cb.getAttribute('aria-label')).split(' ')[0];
               if (currentVerb !== verb) return;
               const id = warehouseItemId(li);
-              const name = clean(li.querySelector('button[aria-label$="的物品資訊"]')?.textContent);
+              const name = clean(li.querySelector(ITEM_INFO_SEL)?.textContent);
               if (!id || !name || !li.isConnected) continue;
               if (getLockReason(id, name, clean(li.textContent), li, usesNativeGuard)) {
                 if (cb.checked) {
@@ -2944,7 +2949,7 @@ try {
         const cached = warehouseRowSignatures.get(li);
         const control = (node, selector) => node && li.contains(node) && node.matches(selector) ? node : li.querySelector(selector);
         const cb = control(cached?.cb, 'input[type="checkbox"]');
-        const nameBtn = control(cached?.nameBtn, 'button[aria-label$="的物品資訊"]');
+        const nameBtn = control(cached?.nameBtn, ITEM_INFO_SEL);
         if (!cb || !nameBtn) continue;
         const id = warehouseItemId(li);
         if (!id) continue;
@@ -2975,7 +2980,7 @@ try {
             const stale = () => document.hidden || (typeof refineIdentityEpoch === 'number' && refineIdentityEpoch !== epoch);
             whSearchBusy = true;
             try {
-              const baseName = clean(li.querySelector('button[aria-label$="的物品資訊"]')?.textContent);
+              const baseName = clean(li.querySelector(ITEM_INFO_SEL)?.textContent);
               if (!baseName) return;
               if (!findTownSearchUI(true)) {
                 const tab = [...document.querySelectorAll('nav[aria-label="主選單"] button')].find(b => clean(b.textContent) === '攤位');
@@ -3007,7 +3012,7 @@ try {
             e.preventDefault(); e.stopPropagation();
             const id = warehouseItemId(li);
             if (!id) return;
-            const current = getLockReason(id, clean(li.querySelector('button[aria-label$="的物品資訊"]')?.textContent), clean(li.textContent), li, hasWarehouseGuard(f));
+            const current = getLockReason(id, clean(li.querySelector(ITEM_INFO_SEL)?.textContent), clean(li.textContent), li, hasWarehouseGuard(f));
             if (current.startsWith('遊戲保護：')) { refreshWarehouse(); return; }
             if (current === '舊版自選保護') {
               if (removeLegacyWarehousePin(id)) {
@@ -3066,7 +3071,7 @@ try {
       }
       if (/^直接賣掉\s*\d+\s*項/.test(cap) && state.whProtect) {
         refreshWarehouse();
-        if (!/^倉庫(?:\s*[（(]|$)/.test(clean(f.querySelector(':scope > legend')?.textContent))) return;
+        if (!/^倉庫(?:\s*[（(]|$)/.test(clean(legendOf(f)?.textContent))) return;
         try { readSaleItems(f); }
         catch (err) {
           e.preventDefault(); e.stopImmediatePropagation();
@@ -3079,7 +3084,7 @@ try {
     if (e.target instanceof HTMLInputElement && e.target.type === 'checkbox') {
       const li = e.target.closest('li');
       const itemId = warehouseItemId(li);
-      const itemName = clean(li?.querySelector('button[aria-label$="的物品資訊"]')?.textContent);
+      const itemName = clean(li?.querySelector(ITEM_INFO_SEL)?.textContent);
       if (e.target.checked && itemId && state.whProtect && clean(e.target.getAttribute('aria-label')).startsWith('賣掉 ') &&
           getLockReason(itemId, itemName, clean(li.textContent), li, hasWarehouseGuard(f))) {
         e.preventDefault(); e.stopImmediatePropagation(); return;
@@ -3482,8 +3487,7 @@ try {
 
     stopBtn.onclick = () => {
       stopRequested = true;
-      statusEl.dataset.tone = 'warn';
-      statusEl.textContent = '⏹ 正在停止開箱並收尾…';
+      setTone(statusEl, 'warn', '⏹ 正在停止開箱並收尾…');
     };
     closeBtn.onclick = () => {
       if (whBoxOpenBusy || supplySession) return;
@@ -3498,21 +3502,18 @@ try {
       if (whBoxOpenBusy || supplySession) return;
       const targetCount = Number(qtyInput.value);
       if (!Number.isSafeInteger(targetCount) || targetCount <= 100 || targetCount > currentStock) {
-        statusEl.dataset.tone = 'warn';
-        statusEl.textContent = '請輸入 101 至目前庫存的數量。單批最多 100 個可使用遊戲的「開箱」。';
+        setTone(statusEl, 'warn', '請輸入 101 至目前庫存的數量。單批最多 100 個可使用遊戲的「開箱」。');
         return;
       }
       const characterId = resolveWarehouseActor(field);
       if (!characterId || characterId !== dialogActor || refineIdentityEpoch !== dialogEpoch || !field.isConnected) {
-        statusEl.dataset.tone = 'warn';
-        statusEl.textContent = '⚠️ 無法確認目前角色 ID，請稍候再試';
+        setTone(statusEl, 'warn', '⚠️ 無法確認目前角色 ID，請稍候再試');
         return;
       }
 
       stopRequested = false;
       setRunning(true);
-      statusEl.dataset.tone = 'info';
-      statusEl.textContent = '⏳ 正在載入道具資料並準備領箱…';
+      setTone(statusEl, 'info', '⏳ 正在載入道具資料並準備領箱…');
       if (progressFill) progressFill.style.width = '0%';
 
       let pack = refinePack || null;
@@ -3562,8 +3563,7 @@ try {
           alertUser('📦 倉庫開箱完成', `共開啟 ${result.opened} 個 ${boxName}${result.deposited ? `，已自動存倉 ${result.deposited} 件` : ''}`, false);
         }
       } catch (error) {
-        statusEl.dataset.tone = 'danger';
-        statusEl.textContent = `🛑 已停止：${error.message}`;
+        setTone(statusEl, 'danger', `🛑 已停止：${error.message}`);
       } finally {
         setRunning(false);
       }
@@ -3611,7 +3611,7 @@ try {
   }
 
   function warehouseFavoriteRow(info) {
-    const modern = info.closest('[role="group"][aria-label="倉庫"]');
+    const modern = info.closest(WAREHOUSE_GROUP_SEL);
     if (modern) {
       const props = getCommittedProps(info, p => typeof p.onInfo === 'function' && p.r?.key != null);
       return props && { sid: props.r.key, id: props.r.itemId, modern };
@@ -3694,12 +3694,12 @@ try {
       const view = warehouseFavoriteView(filter);
       if (!view || !panel) continue;
       const fav = new Set(view.guard.fav ?? []);
-      const modern = panel.querySelector('[role="group"][aria-label="倉庫"]');
+      const modern = panel.querySelector(WAREHOUSE_GROUP_SEL);
       const classic = [...panel.querySelectorAll('fieldset')].find(f =>
-        /^倉庫(?:\s*[（(]|$)/.test(clean(f.querySelector(':scope > legend')?.textContent)));
+        /^倉庫(?:\s*[（(]|$)/.test(clean(legendOf(f)?.textContent)));
       const list = modern || classic?.querySelector(':scope > ul');
       if (!list) continue;
-      const selector = 'button[aria-label$="的物品資訊"]';
+      const selector = ITEM_INFO_SEL;
       const infos = changedRows && !modern
         ? [...changedRows].filter(li => li.parentElement === list).flatMap(li => [...li.querySelectorAll(selector)])
         : list.querySelectorAll(selector);
@@ -3961,22 +3961,6 @@ try {
     return rules;
   }
 
-  const itemIds = (list) => Array.isArray(list)
-    ? [...new Set(list.map((item) => Number(item?.itemId ?? item?.id ?? item)).filter((id) => Number.isSafeInteger(id) && id > 0))]
-    : [];
-  const listItems = (rule) => itemIds(Array.isArray(rule) ? rule : rule?.items);
-  const storageRule = (rule) => ({
-    enabled: false, abovePercent: 70, ...(Array.isArray(rule) ? {} : rule), items: listItems(rule)
-  });
-
-  function lootSupplyIds(draft) {
-    return new Set([
-      ...itemIds(draft.restock), ...itemIds(draft.townBuy), ...itemIds(draft.cureItems),
-      ...itemIds(draft.autoBuy?.potions), ...itemIds(draft.autoBuy?.gems), ...itemIds([draft.autoBuy?.arrows?.itemId]),
-      ...[draft.hpPotion, draft.spPotion, draft.buffPotion].flatMap((rule) => [...listItems(rule), ...itemIds([rule?.itemId])])
-    ]);
-  }
-
   let lootPack;
   let PACK_ITEMS_MAP = null;
   function ensurePackItemsLoaded() {
@@ -3991,6 +3975,7 @@ try {
       if (!pack) throw Error('無法辨識遊戲的地圖資料');
       const itemsMap = new Map(pack.items.map((item) => [item.id, item]));
       PACK_ITEMS_MAP = itemsMap;
+      usePackItemDefs(itemsMap);
       for (const it of pack.items) {
         if (it?.id && it.name && !ITEM_NAME_CACHE.has(it.id)) ITEM_NAME_CACHE.set(it.id, clean(it.name));
       }
@@ -4005,28 +3990,6 @@ try {
     return lootPack;
   }
 
-  function getMapLoot(pack, mapId) {
-    const map = pack.maps.get(mapId);
-    if (!map || !Array.isArray(map.spawns)) throw Error('找不到目前掛機地圖的掉落資料');
-    const pending = [...map.spawns, ...(map.timed ?? [])].map((spawn) => spawn.monsterId);
-    const seen = new Set(), loot = new Map();
-    for (const id of pending) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const monster = pack.monsters.get(id);
-      if (!monster) continue;
-      for (const skill of monster.skills ?? []) {
-        if (skill.skill === 'NPC_METAMORPHOSIS') pending.push(...(skill.vals ?? []));
-      }
-      // 道具設定的「本圖掉落」使用怪物的一般掉落清單。
-      for (const drop of monster.drops ?? []) {
-        const item = pack.items.get(drop?.itemId);
-        if (item) loot.set(item.id, item.name);
-      }
-    }
-    return loot;
-  }
-
   const lootItemGroupSelector = '[role="group"][aria-label="道具設定的複製與匯出匯入"]';
   const lootOpenKoreSelector = '[role="tablist"][aria-label="OpenKore 設定檔"]';
   const monsterSyncPanels = new WeakMap();
@@ -4036,64 +3999,6 @@ try {
     add: '自動新增本地圖怪物',
     replace: '自動換成只有本地圖怪物'
   };
-  const lootModes = ['off', 'store', 'valuable'];
-  const lootOres = new Set([984, 985, 756, 757, 1010, 1011]);
-  const isValuableLoot = (id, name = '') => classifyItem(id, name).cat === 'card' || lootOres.has(id)
-    || state.whMarks[id] === 'lock' || state.customProtectWords.some((word) => word && name.includes(word));
-
-  const lootCategoryLabels = { consumable: '消耗品', equipment: '裝備', card: '卡片', other: '其他' };
-  const lootCategoryModes = {
-    off: '保留原設定', store: '全部存倉', priority: '優先撿取＋存倉', valuable: '僅貴重物優先撿取＋存倉'
-  };
-
-  function lootCategory(id, name, pack) {
-    const item = pack.items.get(id);
-    if (item?.category === 'card') return 'card';
-    if (item?.category === 'equipment') return 'equipment';
-    if (item?.category === 'consumable') return 'consumable';
-    const cat = classifyItem(id, name).cat;
-    return cat === 'weapon' || cat === 'armor' ? 'equipment'
-      : cat === 'card' || cat === 'consumable' ? cat : 'other';
-  }
-
-  function buildCategoryLootPatch(draft, loot, pack, modes) {
-    const storage = storageRule(draft.autoStorage);
-    const priority = listItems(draft.lootPriority);
-    const configured = new Set([
-      ...storage.items, ...priority, ...listItems(draft.autoSell), ...listItems(draft.lootFilter),
-      ...lootSupplyIds(draft)
-    ]);
-    const stored = [], prioritized = [];
-    const counts = Object.fromEntries(Object.keys(lootCategoryLabels).map((cat) => [cat, 0]));
-    let preserved = 0;
-    for (const [id, name] of loot) {
-      const category = lootCategory(id, name, pack);
-      const mode = modes[category];
-      if (mode === 'off' || !Object.hasOwn(lootCategoryModes, mode)) continue;
-      if (mode === 'valuable' && !isValuableLoot(id, name)) continue;
-      if (configured.has(id)) {
-        preserved++;
-        continue;
-      }
-      counts[category]++;
-      stored.push(id);
-      if (mode === 'priority' || mode === 'valuable') prioritized.push(id);
-    }
-    if ((stored.length && storage.items.length + stored.length > 2000)
-      || (prioritized.length && priority.length + prioritized.length > 500)) {
-      throw Error('分類設定會超過存倉或優先撿取上限，請縮小範圍');
-    }
-    const patch = {};
-    if (stored.length) {
-      patch.autoStorage = { ...storage, items: [...storage.items, ...stored] };
-    }
-    if (prioritized.length) {
-      const rule = draft.lootPriority;
-      patch.lootPriority = { ...(Array.isArray(rule) ? {} : rule), items: [...priority, ...prioritized] };
-    }
-    return { patch, counts, added: stored.length, preserved };
-  }
-
   function readOpenKoreSection(anchor, title, match) {
     if (!anchor) return null;
     const section = (props) => {
@@ -4254,9 +4159,7 @@ try {
   }
 
   function mountSettingsTools() {
-    const itemGroup = document.querySelector(lootItemGroupSelector);
     const openKore = document.querySelector(lootOpenKoreSelector);
-    const lootAnchor = openKore ?? itemGroup;
     const monsterSelects = document.querySelectorAll(monsterSelectSelector);
     for (const select of monsterSelects) markLocalMonsterNames(select);
     // 分圖覆寫也會掛載同款編輯器，其怪物清單屬於覆寫範圍。
@@ -4654,7 +4557,7 @@ try {
       const edit = button('🧭 編排 MVP 輪替', openRoute);
       edit.className = 'xp-btn small';
       shortcut.append(edit,' ',node('span','開啟雷達選圖與排序'));
-      const legend = field.querySelector(':scope > legend');
+      const legend = legendOf(field);
       if (legend) legend.after(shortcut);
       else field.prepend(shortcut);
     }
@@ -4757,7 +4660,7 @@ try {
   const bagFastMiss = new WeakMap();
 
   function findModernBackpack(input) {
-    const panel = input.closest('[role="tabpanel"][aria-label="道具"]');
+    const panel = input.closest(ITEM_TABPANEL_SEL);
     if (!panel || panel.querySelector('[role="region"][aria-label="多選販售"]')) return null;
     const list = uniqueVisible(panel, '[role="listbox"][aria-label="道具"], [role="group"][aria-label="道具"]');
     const detail = uniqueVisible(panel, '[role="region"][aria-label="道具詳情"]');
@@ -4815,7 +4718,7 @@ try {
     if (inputs.length !== 1) return null;
     const modern = findModernBackpack(inputs[0]);
     if (modern) return readModernBackpack(modern, force);
-    if (inputs[0].closest('[role="tabpanel"][aria-label="道具"]')) return null;
+    if (inputs[0].closest(ITEM_TABPANEL_SEL)) return null;
     let host = inputs[0].parentElement;
     while (host && host !== document.body && !host.querySelector('table.xp-table')) host = host.parentElement;
     const table = host?.querySelector('table.xp-table');
@@ -5057,22 +4960,32 @@ try {
       return `+${x.refine || 0} ${name}${worn}(#${x.uid})`;
     }).join('、');
   }
+  const itemWeightUnits = (pack, item) => {
+    const w = pack.items.get(item)?.weight;
+    if (!Number.isFinite(w) || w < 0) throw Error('缺少物品重量');
+    return Math.round(w * 10);
+  };
+  const invQty = (inv, id) => (inv || []).reduce((sum, x) => sum + (x.itemId === id ? x.qty || 0 : 0), 0);
+  const stackKeyOf = (x) => JSON.stringify([x.itemId, !!x.locked, !!x.bound, x.expiresWallMs ?? 0]);
+  const refineStepAt = (steps, i, enriched) => { const normal = steps[i];
+    return enriched && normal?.rate < 100 && normal.enriched ? normal.enriched : normal; };
+  const withDisabled = async (btn, fn, restore) => { btn.disabled = true;
+    try { return await fn(); } finally { btn.disabled = restore(); } };
+  const assertSupplyState = (s) => {
+    if (!Number.isFinite(s.weight) || s.weight < 0 || !(s.derived?.weightMax > 0) || s.activity === 'dead') throw Error('無法核對負重或活動狀態');
+  };
   function supplyPlan(pack, storage, s, id, min, max, target, enriched, skillOre = null, source = 'warehouse', filters = {}) {
     const rows = storage.items || [];
-    if (!Number.isFinite(s.weight) || s.weight < 0 || !(s.derived?.weightMax > 0) || s.activity === 'dead') throw Error('無法核對負重或活動狀態');
+    assertSupplyState(s);
     const fee = storage.fees?.[s.mapId];
     const hasStorageFee = Number.isFinite(fee) && fee >= 0;
     if (source !== 'backpack' && !hasStorageFee) throw Error('目前地圖無法領倉');
     const inv = s.inventory || [], steps = refineSteps(pack, id), wornSet = refineWornSet(s);
-    const weight = item => {
-      const w = pack.items.get(item)?.weight;
-      if (!Number.isFinite(w) || w < 0) throw Error('缺少物品重量');
-      return Math.round(w * 10);
-    };
+    const weight = item => itemWeightUnits(pack, item);
     function addCost(item, needs, price) {
       let nextPrice = price;
       for (let i = item.refine || 0; i < target; i++) {
-        const normal = steps[i], step = enriched && normal?.rate < 100 && normal.enriched ? normal.enriched : normal;
+        const normal = steps[i], step = refineStepAt(steps, i, enriched);
         if (!Number.isInteger(step?.material) || !Number.isFinite(step.price ?? normal?.price)) throw Error('無法確認逐階精煉材料或費用');
         needs.set(step.material, (needs.get(step.material) || 0) + 1);
         nextPrice += step.price ?? normal.price;
@@ -5081,7 +4994,7 @@ try {
     }
     // 同一份倉庫快照只篩選一次各種礦石。保持倉位次序，僅對最後採用的組合分組。
     const oreStacks = new Map();
-    const inventoryStacks = new Set(inv.map(x => JSON.stringify([x.itemId, !!x.locked, !!x.bound, x.expiresWallMs ?? 0])));
+    const inventoryStacks = new Set(inv.map(stackKeyOf));
     function finalize(batch) {
       if (!batch) return null;
       const { equipment, incoming } = batch;
@@ -5095,7 +5008,7 @@ try {
       const stacks = new Set(inventoryStacks);
       for (const [ore, count] of needs) {
         if (!oreStacks.has(ore)) {
-          const have = inv.filter(x => x.itemId === ore).reduce((n, x) => n + x.qty, 0);
+          const have = invQty(inv, ore);
           oreStacks.set(ore, { have, rows: null });
         }
         const stock = oreStacks.get(ore);
@@ -5149,7 +5062,7 @@ try {
       // 單件多階一次裝不下時，退回至少先領 1 階材料（讓原版 refineTo 先煉完這階再續領）。
       const lead = firstGroup.items[0];
       const stepIdx = lead.refine || 0;
-      const normal = steps[stepIdx], step = enriched && normal?.rate < 100 && normal.enriched ? normal.enriched : normal;
+      const normal = steps[stepIdx], step = refineStepAt(steps, stepIdx, enriched);
       if (Number.isInteger(step?.material) && Number.isFinite(step.price ?? normal?.price)) {
         const oneStep = fit([], filters.perItem ? [lead] : firstGroup.items, new Map([[step.material, 1]]), step.price ?? normal.price);
         if (oneStep) return finalize({ ...oneStep, partial: true });
@@ -5199,30 +5112,26 @@ try {
     const missing = new Map();
     const inv = s.inventory || [];
     for (const [oreId, count] of needs) {
-      const have = inv.filter(x => x.itemId === oreId).reduce((n, x) => n + x.qty, 0);
+      const have = invQty(inv, oreId);
       if (count > have) missing.set(oreId, count - have);
     }
     return missing;
   }
   function skillRestockPlan(pack, storage, s, queue, finished, opts, priorityOre = null) {
-    if (!Number.isFinite(s.weight) || s.weight < 0 || !(s.derived?.weightMax > 0) || s.activity === 'dead') throw Error('無法核對負重或活動狀態');
+    assertSupplyState(s);
     const missing = skillRestockNeeds(pack, s, queue, finished, opts);
     if (!missing.size) return { picks: [], missing };
     const fee = storage.fees?.[s.mapId];
     if (!Number.isFinite(fee) || fee < 0 || fee > s.character.zeny) return null;
     const rows = storage.items || [], inv = s.inventory || [];
-    const weight = item => {
-      const w = pack.items.get(item)?.weight;
-      if (!Number.isFinite(w) || w < 0) throw Error('缺少物品重量');
-      return Math.round(w * 10);
-    };
+    const weight = item => itemWeightUnits(pack, item);
     const entries = [...missing.entries()];
     if (priorityOre != null) {
       entries.sort((a, b) => (a[0] === priorityOre ? -1 : b[0] === priorityOre ? 1 : 0));
     }
     let units = Math.round(s.weight * 10), slots = inv.length;
     const limitUnits = s.derived.weightMax * 9;
-    const stacks = new Set(inv.map(x => JSON.stringify([x.itemId, !!x.locked, !!x.bound, x.expiresWallMs ?? 0])));
+    const stacks = new Set(inv.map(stackKeyOf));
     const picks = [];
     for (const [oreId, lack] of entries) {
       const w = weight(oreId);
@@ -5262,11 +5171,11 @@ try {
     let extraOreUnits = 0, extraOreSlots = 0, minStepPrice = 0;
     const bagOreLeft = new Map();
     for (let i = sample.refine || 0; i < target; i++) {
-      const normal = steps[i], step = enriched && normal?.rate < 100 && normal.enriched ? normal.enriched : normal;
+      const normal = steps[i], step = refineStepAt(steps, i, enriched);
       const oreId = step?.material;
       minStepPrice += step?.price ?? normal?.price ?? 0;
       if (!Number.isInteger(oreId)) continue;
-      if (!bagOreLeft.has(oreId)) bagOreLeft.set(oreId, inv.filter(x => x.itemId === oreId).reduce((n, x) => n + x.qty, 0));
+      if (!bagOreLeft.has(oreId)) bagOreLeft.set(oreId, invQty(inv, oreId));
       const inBag = bagOreLeft.get(oreId);
       const inWh = rows.filter(x => x.itemId === oreId && !x.locked && x.qty > 0).reduce((n, x) => n + x.qty, 0);
       if (inBag + inWh < 1) return `背包與倉庫皆缺少「${pack.items.get(oreId)?.name || ('#' + oreId)}」`;
@@ -5642,7 +5551,7 @@ try {
         if (level >= opts.target || level >= ability) continue;
         const def = refinePack.items.get(item.itemId), ore = refineSteps(refinePack, item.itemId)[level]?.material;
         if (def?.weaponType == null || !ore) throw Error('技能或材料規則不足');
-        const qty = () => s.inventory.filter(x => x.itemId === ore).reduce((n, x) => n + x.qty, 0);
+        const qty = () => invQty(s.inventory, ore);
         if (!qty() && opts.restock) {
           const { storage } = await partyApiJson('/api/storage'); s = await read();
           const plan = skillRestockPlan(refinePack, storage, s, [uid, ...queue].slice(0, remainingItems()), finished, opts, ore);
@@ -6044,20 +5953,10 @@ try {
           if(!uids.length) throw Error('目前背包沒有符合條件的武器');
           const strategy=get('mode').value;
           const singleUid=strategy==='single' ? (uids.includes(hammerUid)?hammerUid:uids[0]) : null;
-          startBtn.disabled=true;
-          try {
-            await beginSupplyRun(bag,{skill:true,background:opts.background,uids,singleUid,stopReached,stopBroken,keepOne:get('keep-one').checked,
-              target:opts.target,repeat:strategy==='target',restock:get('restock').checked,keepGoing:get('continue').checked},status);
-          } finally {
-            startBtn.disabled=Boolean(supplySession);
-          }
+          await withDisabled(startBtn, () => beginSupplyRun(bag,{skill:true,background:opts.background,uids,singleUid,stopReached,stopBroken,keepOne:get('keep-one').checked,
+            target:opts.target,repeat:strategy==='target',restock:get('restock').checked,keepGoing:get('continue').checked},status), () => Boolean(supplySession));
         } else {
-          startBtn.disabled=true;
-          try {
-            await beginSupplyRun(bag,opts,status);
-          } finally {
-            startBtn.disabled=Boolean(supplySession);
-          }
+          await withDisabled(startBtn, () => beginSupplyRun(bag,opts,status), () => Boolean(supplySession));
         }
       });
       panel.showSmith=async uid=>{
@@ -6143,7 +6042,7 @@ try {
   let cartShortcutBusy = false;
   async function putStackInCart(root, inventoryTab, cartTab, stack) {
     const cartField = () => uniqueVisible(root, 'fieldset', (field) =>
-      /^手推車(?:[ (]|$)/.test(clean(field.querySelector(':scope > legend')?.textContent)));
+      /^手推車(?:[ (]|$)/.test(clean(legendOf(field)?.textContent)));
     const actor = state.activeCharId, epoch = refineIdentityEpoch;
     const shouldAbort = () => state.activeCharId !== actor || refineIdentityEpoch !== epoch;
     const viewRoot = root === document ? document.body : root;
@@ -6191,7 +6090,7 @@ try {
     const target = event.target;
     if (!(target instanceof Element) || target.closest('[data-roi-equip]')) return;
     const modern = target.closest('[role="listbox"][aria-label="道具"] [role="option"], [role="group"][aria-label="道具"] button[aria-selected]');
-    const tabPanel = modern?.closest('[role="tabpanel"][aria-label="道具"]');
+    const tabPanel = modern?.closest(ITEM_TABPANEL_SEL);
     const classic = target.closest('table.xp-table tbody tr');
     const backpack = !modern && classic ? readFiberForUi(() => readBackpackContext()) : null;
     const row = backpack?.rows.find((entry) => entry.row === classic && target.closest('button') === classic.querySelector('td button'));
@@ -6363,19 +6262,17 @@ try {
       .roi-mkt-row { border-bottom:1px solid var(--roi-divider); }
       .roi-mkt-row > :nth-child(2), .roi-mkt-row > :nth-child(3) { font-variant-numeric:tabular-nums; }
       .roi-mkt-row > :nth-child(2) { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:3px 0; min-width:0; }
-      @container roi-prices (max-width:680px) {
-        .roi-mkt-head { display:none; }
-        .roi-mkt-row { grid-template-columns:minmax(0,1fr) minmax(0,205px); row-gap:4px; }
-        .roi-mkt-row > :nth-child(1) { grid-column:1; }
-        .roi-mkt-row > :nth-child(2) { grid-column:2; grid-row:1; }
-        .roi-mkt-row > :nth-child(3) { grid-column:2; grid-row:2; font-size:11px; color:var(--roi-muted); }
-        .roi-mkt-row > :nth-child(4) { grid-column:1; grid-row:2; font-size:11px; }
+      @container roi-prices (max-width:680px) { .roi-mkt-head { display:none; }
+      .roi-mkt-row { grid-template-columns:minmax(0,1fr) minmax(0,205px); row-gap:4px; }
+      .roi-mkt-row > :nth-child(1) { grid-column:1; }
+      .roi-mkt-row > :nth-child(2) { grid-column:2; grid-row:1; }
+      .roi-mkt-row > :nth-child(3) { grid-column:2; grid-row:2; font-size:11px; color:var(--roi-muted); }
+      .roi-mkt-row > :nth-child(4) { grid-column:1; grid-row:2; font-size:11px; }
       }
-      @container roi-prices (max-width:400px) {
-        .roi-mkt-row { grid-template-columns:1fr auto; }
-        .roi-mkt-row > :nth-child(1) { grid-column:1 / -1; }
-        .roi-mkt-row > :nth-child(2) { grid-column:1; grid-row:2; justify-content:flex-start; }
-        .roi-mkt-row > :nth-child(4) { grid-column:1 / -1; grid-row:3; }
+      @container roi-prices (max-width:400px) { .roi-mkt-row { grid-template-columns:1fr auto; }
+      .roi-mkt-row > :nth-child(1) { grid-column:1 / -1; }
+      .roi-mkt-row > :nth-child(2) { grid-column:1; grid-row:2; justify-content:flex-start; }
+      .roi-mkt-row > :nth-child(4) { grid-column:1 / -1; grid-row:3; }
       }
       #roi-mkt-tabs [aria-pressed="true"] { background:var(--roi-selected); border-color:var(--roi-frame); color:var(--roi-title-text); font-weight:700; }
       fieldset[data-roi-vending-search] { grid-column:1 / -1; }
@@ -6446,7 +6343,7 @@ try {
     const grid = searchField?.parentElement;
     const sellers = [];
     for (const field of allFields) {
-      if (grid && field.parentElement === grid && /^(?:手推車|開攤|我的攤位|露天商店|賣出紀錄)/.test(clean(field.querySelector(':scope > legend')?.textContent))) {
+      if (grid && field.parentElement === grid && /^(?:手推車|開攤|我的攤位|露天商店|賣出紀錄)/.test(clean(legendOf(field)?.textContent))) {
         sellers.push(field);
       } else if (field.hasAttribute('data-roi-seller-position')) {
         // 切換到收購商店或獨立分頁時，遊戲可能沿用原本的 fieldset。
@@ -6493,7 +6390,7 @@ try {
     const place = (point, size, space) => {
       const after = point + 12;
       const preferred = after + size <= space - edge ? after : point - 12 - size;
-      return Math.max(edge, Math.min(space - edge - size, preferred));
+      return clamp(preferred, edge, space - edge - size);
     };
     const left = Math.round(place(x, width, innerWidth));
     const top = Math.round(place(y, height, innerHeight));
@@ -7272,7 +7169,7 @@ try {
     if (filterKey !== marketFilterKey) marketPage = 0;
     marketFilterKey = filterKey;
     const pages = Math.ceil(shown.length / 120);
-    marketPage = Math.max(0, Math.min(marketPage, pages - 1));
+    marketPage = clamp(marketPage, 0, pages - 1);
     const nextStatusKey = JSON.stringify([statusText,marketPage,shown.length]);
     const status = mktPanel.querySelector('#roi-mkt-status');
     if (marketStatusKey !== nextStatusKey) status.textContent = statusText;
@@ -7544,7 +7441,7 @@ try {
     return [...document.querySelectorAll('fieldset')].find((f) => {
       if (f === mktPanel || f.closest('[hidden],[inert],[aria-hidden="true"]') || !visible(f.parentElement)) return false;
       if (!visible(f) && !f.hasAttribute('data-roi-browse-hidden')) return false;
-      const legTxt = clean(roiPriceText([...f.children].find((e) => e.tagName === 'LEGEND') || document.createElement('span')));
+      const legTxt = clean(roiPriceText(legendOf(f) || document.createElement('span')));
       return /的攤位/.test(legTxt) && !/^(?:搜尋|我的攤位)/.test(legTxt);
     });
   }
@@ -7596,7 +7493,7 @@ try {
     ensurePackItemsLoaded();
     refreshTownSearchResults(findTownSearchUI());
     const allFields = [...document.querySelectorAll('fieldset')].filter((f) => f !== mktPanel);
-    const searchField = allFields.find((f) => !f.closest('[hidden],[inert],[aria-hidden="true"]') && clean(roiPriceText([...f.children].find((e) => e.tagName === 'LEGEND') || document.createElement('span'))).startsWith('搜尋所有城鎮的攤位'));
+    const searchField = allFields.find((f) => !f.closest('[hidden],[inert],[aria-hidden="true"]') && clean(roiPriceText(legendOf(f) || document.createElement('span'))).startsWith('搜尋所有城鎮的攤位'));
 
     syncSellerTools(searchField, allFields);
     if (state.marketCategories && searchField) searchField.toggleAttribute('data-roi-vending-search', true);
@@ -7644,7 +7541,7 @@ try {
     if (scanVisible()) scheduleMarketScan(); else stopMarketScan();
     if (mktView && cf) { if (!cf.hasAttribute('data-roi-browse-hidden')) cf.setAttribute('data-roi-browse-hidden', ''); }
     else cf?.removeAttribute('data-roi-browse-hidden');
-    const leg = mktView ? mktPanel.querySelector('#roi-mkt-leg') : [...anchor.children].find((e) => e.tagName === 'LEGEND');
+    const leg = mktView ? mktPanel.querySelector('#roi-mkt-leg') : legendOf(anchor);
     if (leg && mktSwitch.parentElement !== leg) leg.appendChild(mktSwitch);
     const nativeResult = nativeMarketResult(searchField);
     syncSearchPurchases(searchField,nativeResult);
@@ -8040,6 +7937,8 @@ try {
       #pane-cfg label > input { margin:0 3px 0 0; accent-color:var(--roi-info); }
       #pane-cfg input[type="number"], #pane-cfg select, :is(#pane-lot,#pq-lot-in-aux) select { color:var(--roi-text); background:var(--roi-inset); border:1px solid var(--roi-edge); border-radius:5px; padding:2px 6px; font:inherit; font-size:11.5px; }
       #pane-cfg input[type="number"] { width:7em; }
+      /* 遊戲的稀有掉落／精煉結果提示沒有設層級，避免被固定標題列蓋住 */
+      .pointer-events-none.absolute.left-1\\/2.top-3.border-2.font-bold { z-index:40; }
       [data-roi-supply] { background:var(--roi-surface); border:1px solid var(--roi-edge); border-radius:var(--roi-radius-sm); margin-bottom:8px; color:var(--roi-text); font-size:12px; color-scheme:var(--roi-scheme); min-height:0; overflow:auto; }
       [data-roi-supply] [hidden], [data-roi-refine-progress][hidden] { display:none !important; }
       [data-roi-supply] > summary { display:flex; align-items:center; gap:6px; padding:7px 10px; background:var(--roi-title); color:var(--roi-title-text); font-weight:700; font-size:12.5px; cursor:pointer; user-select:none; list-style:none; }
@@ -8111,7 +8010,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.16.66</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.19.10</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
@@ -8254,7 +8153,7 @@ try {
       const menu = mainMenu?.getBoundingClientRect();
       const x = Number.isFinite(left) ? left : innerWidth - rect.width - 14;
       const space = menu && menu.width && menu.height && menu.right > x && menu.left < x + rect.width
-        ? Math.max(0, Math.min(innerHeight - 100, Math.ceil(menu.bottom))) : 0;
+        ? clamp(Math.ceil(menu.bottom), 0, innerHeight - 100) : 0;
       const height = Math.min(rect.height, Math.max(0, innerHeight - 8 - space));
       const position = clampHud(x, Math.max(space + 4, Number.isFinite(top) ? top : 48), {width:rect.width, height});
       syncHudYield({ ...position, right: position.left + rect.width, bottom: position.top + height });
@@ -8362,13 +8261,14 @@ try {
     function ensureSettings() {
       const settings = hud.querySelector('#pane-cfg');
       if (settings.querySelector('[data-ro-section]')) return;
+      const prefRows = (rows) => rows.map(([k, label]) =>
+        `<label><input type="checkbox" data-ro-pref="${k}"> ${label}</label>`).join('');
+      const mirrorRows = (rows) => rows.map(([label, sel]) =>
+        `<label>${label} <input type="checkbox" data-ro-mirror="${sel}"></label>`).join('');
       settings.insertAdjacentHTML('beforeend', `
           <details class="ro-box roi-disclosure" data-ro-section="display"><summary>介面與提示</summary>
-            <label><input type="checkbox" data-ro-pref="itemHover"> 背包與倉庫物品懸浮提示</label>
-            <label><input type="checkbox" data-ro-pref="marketHover"> 攤位商品懸浮提示</label>
-            <label><input type="checkbox" data-ro-pref="moneyColor"> 金額分色</label>
-            <label><input type="checkbox" data-ro-pref="sound"> 音效</label>
-            <label><input type="checkbox" data-ro-pref="notify"> 桌面通知</label>
+            ${prefRows([['itemHover','背包與倉庫物品懸浮提示'],['marketHover','攤位商品懸浮提示'],['moneyColor','金額分色'],
+              ['sound','音效'],['notify','桌面通知']])}
           <label title="未操作的視窗降低畫面更新頻率，精煉、搬運與警報照常運作"><input type="checkbox" data-ro-pref="smartPower"> 三開智慧節能模式</label>
           <label><input type="checkbox" data-ro-pref="hudAutoYield"> 技能加點時儀表盤自動讓位</label>
 </details>
@@ -8385,8 +8285,7 @@ try {
                   <button type="button" class="roi-btn" style="padding:2px 7px;font-size:11px;" aria-label="${label}下移" data-ro-metric-move="1">↓</button>
                 </div>`).join('')}
             </div>
-          <label><input type="checkbox" data-ro-pref="charAttentionOnly"> 只看停止或異常</label>
-            <label><input type="checkbox" data-ro-pref="charAttentionFirst"> 停止或異常置頂</label>
+          ${prefRows([['charAttentionOnly','只看停止或異常'],['charAttentionFirst','停止或異常置頂']])}
 </details>
           <details class="ro-box roi-disclosure" data-ro-section="idle"><summary>掛機與怪物控制</summary><small data-ro-idle-owner></small>
             <label><input type="checkbox" id="c-rare-sync"> 隨地圖同步必撿稀有掉落</label>
@@ -8394,22 +8293,17 @@ try {
             <label>本角怪物同步 <select data-ro-mirror="[data-roi-mon-mode]"></select></label>
 </details>
           <details class="ro-box roi-disclosure" data-ro-section="refine"><summary>背包與精煉</summary>
-            <label><input type="checkbox" data-ro-pref="quickEquip"> 顯示背包列首快速穿脫按鈕</label>
-            <label><input type="checkbox" data-ro-pref="smithEntry"> 顯示已學習的神工匠技能入口</label><label><input type="checkbox" data-ro-pref="refineMaster"> 顯示背包精煉大師與神工匠入口</label>
+            ${prefRows([['quickEquip','顯示背包列首快速穿脫按鈕'],['smithEntry','顯示已學習的神工匠技能入口'],
+              ['refineMaster','顯示背包精煉大師與神工匠入口']])}
             <small data-ro-refine-owner></small><label>精煉處理方式 <select data-ro-mirror="[data-roi-supply] [data-refine-mode]"></select></label>
-            <label>安全值以上用濃縮礦 <input type="checkbox" data-ro-mirror="[data-roi-supply] [data-rich]"></label>
-            <label>背景續煉 <input type="checkbox" data-ro-mirror="[data-roi-supply] [data-roi-refine-background]"></label>
-            <label>包含已穿戴 <input type="checkbox" data-ro-mirror="[data-roi-supply] [data-worn]"></label>
-            <label>包含綁定 <input type="checkbox" data-ro-mirror="[data-roi-supply] [data-bound]"></label>
-            <label>包含插卡 <input type="checkbox" data-ro-mirror="[data-roi-supply] [data-cards]"></label>
-            <label>包含鍛造 <input type="checkbox" data-ro-mirror="[data-roi-supply] [data-forged]"></label>
+            ${mirrorRows([['安全值以上用濃縮礦','[data-roi-supply] [data-rich]'],['背景續煉','[data-roi-supply] [data-roi-refine-background]'],
+              ['包含已穿戴','[data-roi-supply] [data-worn]'],['包含綁定','[data-roi-supply] [data-bound]'],
+              ['包含插卡','[data-roi-supply] [data-cards]'],['包含鍛造','[data-roi-supply] [data-forged]']])}
             <label>神工匠技能模式 <select data-ro-mirror="[data-roi-supply] [data-mode]"></select></label>
-            <label>神工匠背景補料 <input type="checkbox" data-ro-mirror="[data-roi-supply] [data-restock]"></label>
-            <label>失敗繼續下一件 <input type="checkbox" data-ro-mirror="[data-roi-supply] [data-continue]"></label>
+            ${mirrorRows([['神工匠背景補料','[data-roi-supply] [data-restock]'],['失敗繼續下一件','[data-roi-supply] [data-continue]']])}
 </details>
           <details class="ro-box roi-disclosure" data-ro-section="warehouse"><summary>倉庫與搬運</summary>
-            <label><input type="checkbox" data-ro-pref="boxEntry"> 顯示連續開箱</label>
-            <label><input type="checkbox" data-ro-pref="boxDeposit"> 開箱後自動存倉</label>
+            ${prefRows([['boxEntry','顯示連續開箱'],['boxDeposit','開箱後自動存倉']])}
             <details id="roi-old-pins" hidden><summary>舊版倉庫自選</summary>
               <p>展開遊戲內的物品詳情，按「☆ 收藏」即可加入官方 ★ 分頁。下列為舊助手的本機清單。</p>
               <label><input type="checkbox" data-ro-pref="whProtectPins"> 清倉時保護這份舊清單</label>
@@ -8419,9 +8313,7 @@ try {
             <label><input type="checkbox" data-ro-pref="whAutoEquipCard"> 舊版倉庫自動保護卡片、精煉或有洞裝備（新版依遊戲保護設定）</label>
             <label><input type="checkbox" id="c-price-lock"> 掛牌價自動保護</label>
             <label>保護門檻 <input type="number" id="c-price-threshold" min="1" max="1000000000000" step="1" value="${priceOptions.threshold}"> Zeny</label>
-          <label><input type="checkbox" data-ro-pref="whProtect"> 倉庫助手保護</label>
-            <label><input type="checkbox" data-ro-pref="quickFavorites"> 倉庫快捷收藏</label>
-            <label><input type="checkbox" data-ro-pref="cartShortcut"> Ctrl／⌘ 快捷移入手推車</label>
+          ${prefRows([['whProtect','倉庫助手保護'],['quickFavorites','倉庫快捷收藏'],['cartShortcut','Ctrl／⌘ 快捷移入手推車']])}
 
           <div style="font-weight:700;color:var(--roi-title-text);margin-bottom:4px;font-size:11.5px;">🔒 自訂倉庫貴重保護詞 (由你決定)</div>
           <textarea id="i-words" rows="2" placeholder="例：布里刊, 亡者遺物, 神之金屬, 鋁" style="width:100%;box-sizing:border-box;background:var(--roi-inset);color:var(--roi-text);border:1px solid var(--roi-edge);border-radius:6px;padding:6px 8px;font:inherit;font-size:11.5px;user-select:text;"></textarea>
@@ -8429,32 +8321,23 @@ try {
 </details>
           <details class="ro-box roi-disclosure" data-ro-section="market"><summary>攤位與查價</summary>
             <label>手推車與擺攤位置 <select id="c-market-cart-position"><option value="top">上方</option><option value="bottom">下方</option></select></label>
-            <label><input type="checkbox" data-ro-pref="mktUpperFold"> 收折手推車、開攤及紀錄</label>
-            <label><input type="checkbox" data-ro-pref="marketCategories"> 顯示商品分類與比價</label>
-            <label><input type="checkbox" data-ro-pref="marketAutoScan"> 進入市集自動掃描全市場</label>
-            <label><input type="checkbox" data-ro-pref="marketHistory"> 記錄同規格最低掛牌價（本機 7 天）</label>
+            ${prefRows([['mktUpperFold','收折手推車、開攤及紀錄'],['marketCategories','顯示商品分類與比價'],
+              ['marketAutoScan','進入市集自動掃描全市場'],['marketHistory','記錄同規格最低掛牌價（本機 7 天）']])}
             <button type="button" class="roi-btn roi-btn-sm" data-clear-market-history>清除本機價格歷史</button>
-            <label><input type="checkbox" data-ro-pref="marketQuickBuy"> 搜尋結果逐筆快速購買（核對品項與數量）</label>
-            <label><input type="checkbox" data-ro-pref="townScroll"> 跨城查價結果超過五筆時捲動</label>
-            <label><input type="checkbox" data-ro-pref="priceSearch"> 攤位價格旁顯示查價按鈕</label>
+            ${prefRows([['marketQuickBuy','搜尋結果逐筆快速購買（核對品項與數量）'],['townScroll','跨城查價結果超過五筆時捲動'],
+              ['priceSearch','攤位價格旁顯示查價按鈕']])}
             <label><input type="checkbox" id="c-market-min"> 只顯示同規格最低價</label>
           <label>只看收藏 <input type="checkbox" data-ro-mirror="#roi-mkt-favorites"></label>
 </details>
           <details class="ro-box roi-disclosure" data-ro-section="mvp"><summary>MVP 與隊伍</summary>
-            <label><input type="checkbox" data-ro-pref="rotationEntry"> 顯示原生地圖輪替助手</label><label><input type="checkbox" data-ro-pref="mvpBadge"> MVP 重生時段提示</label>
-            <label><input type="checkbox" data-ro-pref="mvpMergeRoster"> 合併同帳號分身紀錄</label>
-            <label><input type="checkbox" data-ro-pref="partyMoveEntry"> 顯示隊伍換圖工具</label>
+            ${prefRows([['rotationEntry','顯示原生地圖輪替助手'],['mvpBadge','MVP 重生時段提示'],
+              ['mvpMergeRoster','合併同帳號分身紀錄'],['partyMoveEntry','顯示隊伍換圖工具']])}
             <button type="button" class="roi-btn" data-ro-rotation-options>編排 MVP 地圖輪替</button>
 </details>
           <details class="ro-box roi-disclosure" data-ro-section="menu"><summary>物品右鍵與寄送</summary>
-            <label><input type="checkbox" data-ro-pref="itemMenu"> 使用物品右鍵選單</label>
-            <label><input type="checkbox" data-ro-pref="menuMail"> 倉庫單件與批量寄送</label>
-            <label><input type="checkbox" data-ro-pref="menuSearch"> 跨城查同款</label>
-            <label><input type="checkbox" data-ro-pref="menuFavorite"> 收藏</label>
-            <label><input type="checkbox" data-ro-pref="menuBox"> 開箱</label>
-            <label><input type="checkbox" data-ro-pref="menuHammer"> 用神工匠精練</label>
-            <label><input type="checkbox" data-ro-pref="menuBatch"> 勾選同種物品</label>
-            <label><input type="checkbox" data-ro-pref="menuCopy"> 複製名稱與道具 ID</label>
+            ${prefRows([['itemMenu','使用物品右鍵選單'],['menuMail','倉庫單件與批量寄送'],['menuSearch','跨城查同款'],
+              ['menuFavorite','收藏'],['menuBox','開箱'],['menuHammer','用神工匠精練'],
+              ['menuBatch','勾選同種物品'],['menuCopy','複製名稱與道具 ID']])}
 </details>
           <details class="ro-box roi-disclosure" data-ro-section="backup"><summary>資料與備份</summary>
             <div style="display:flex;gap:6px;">
@@ -8657,25 +8540,9 @@ try {
     if (hudRefs && hudRefs.bexp?.isConnected) return hudRefs;
     const bexp = document.getElementById('u-bexp');
     if (!bexp) return null;
-    hudRefs = {
-      name: document.getElementById('u-name'),
-      time: document.getElementById('u-time'),
-      bexp,
-      jexp: document.getElementById('u-jexp'),
-      kph: document.getElementById('u-kph'),
-      total: document.getElementById('u-total'),
-      peak: document.getElementById('u-peak'),
-      hits: document.getElementById('u-hits'),
-      hitRate: document.getElementById('u-hitRate'),
-      taken: document.getElementById('u-taken'),
-      pickups: document.getElementById('u-pickups'),
-      zeny: document.getElementById('u-zeny'),
-      miss: document.getElementById('u-miss'),
-      llist: document.getElementById('u-llist'),
-      lootPane: document.getElementById('pane-lot'),
-      lootRows: new Map(),
-      rlist: document.getElementById('u-rlist')
-    };
+    hudRefs = { bexp, lootPane: document.getElementById('pane-lot'), lootRows: new Map() };
+    for (const key of ['name', 'time', 'jexp', 'kph', 'total', 'peak', 'hits', 'hitRate',
+      'taken', 'pickups', 'zeny', 'miss', 'llist', 'rlist']) hudRefs[key] = document.getElementById('u-' + key);
     return hudRefs;
   }
 
@@ -8983,7 +8850,7 @@ try {
       const expected = new Set(ids);
       allowedIds = expected;
       const stopped = [];
-      let moved = false, last = null;
+      let moved = false, last = null, step = '核對隊伍';
       const byId = (view, id) => view?.party?.members.find((r) => r.id === id);
       const describe = (view, check) => ids.filter((id) => !check(byId(view, id))).map(label).join('、');
       const atTarget = (row) => row?.mapId === plan.target;
@@ -9045,12 +8912,15 @@ try {
           return { ok: true, lines: details(current), maxInFlight };
         }
         for (const id of ids.filter((id) => byId(current, id).running)) {
+          step = '停止掛機';
           deps.onStatus?.('停止掛機：' + label(id));
           await retryCatchup(id, () => send(id, { type: 'stop' }), isStopped);
           stopped.push(id);
         }
+        step = '等待打完這場';
         await waitAll(isStopped, L.stopWaitMs, '等待打完這場：');
         moved = true; // 套用即使回應逾時也可能已生效，不能自動使用原設定重啟。
+        step = '套用掛機地圖';
         deps.onStatus?.('套用掛機地圖…');
         await retryCatchup(plan.me, () => deps.applyOwnMap(plan.target, send));
         // 跟隨原生「全隊開始」：當前角色用已套用的地圖，其他分身先前往該圖。
@@ -9059,17 +8929,19 @@ try {
           if (arrived(row)) continue;
           if (!isStopped(row)) throw new PartyMoveError(label(id) + '：已在其他地圖掛機');
           if (id !== plan.me && !atTarget(row)) {
+            step = '切換地圖';
             deps.onStatus?.('切換地圖：' + label(id));
             await retryCatchup(id, () => send(id, { type: 'selectMap', mapId: plan.target }), atTarget);
             await waitParty((view) => atTarget(byId(view, id)), L.verifyMs, () => '等待確認抵達：' + label(id), read);
           }
+          step = '開始掛機';
           deps.onStatus?.('開始掛機：' + label(id));
           await retryCatchup(id, () => send(id, { type: 'start' }), arrived);
         }
         const final = await waitAll(arrived, L.verifyMs, '等待確認目標地圖掛機：');
         return { ok: true, lines: details(final), maxInFlight };
       } catch (error) {
-        const lines = ['🛑 ' + error.message];
+        const lines = [`🛑 ${step}：${error.message}${error.code ? `（${error.code}）` : ''}`];
         const mayRead = !isRateLimit(error) && !['PARTY_CHANGED', 'ACTOR_CHANGED'].includes(error.code);
         if (!moved && stopped.length && mayRead) {
           // 取消只撤回尚未換圖的停機。成員變動或限流時不再送出指令。
@@ -9121,7 +8993,7 @@ try {
     if (!Number.isSafeInteger(id) || id <= 0) throw new PartyMoveError('角色編號不正確');
     const epoch = refineIdentityEpoch;
     const body = await partyApiJson(`/api/characters/${id}/commands`, { method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-ro-client': '1' },
+      headers: { 'content-type': 'application/json', 'x-ro-client': '1', [configLevelHeader]: gameConfigLevel },
       body: JSON.stringify({ commandId: partyCommandId(), command, expectedCommandRevision }) });
     if (body?.ok !== true) throw new PartyMoveError('伺服器沒有確認這個指令', 200, 'NOT_OK');
     if (command.type === 'storageWithdraw' || command.type === 'storageDeposit') markWarehouseChanged(id, epoch);
@@ -9249,6 +9121,7 @@ try {
           getParty, command: partyCommand, kicks: pageNet.events, onStatus, checkActor,
           applyOwnMap: (target, send) => partyApplyTravelMap(me, target, send)
         });
+        partyMoveActive.running = true; // 已確認並開始移動，卡住救援由此起算
         return runner.run(plan);
       };
       onStatus('正在核對隊伍…');
@@ -9518,7 +9391,7 @@ try {
     if (/^背包/.test(title)) return 'bag';
     if (/攤位|露天/.test(title) || el.closest('table.roi-market-table')) return 'market';
     if (/^製作/.test(title)) return 'craft';
-    if (/^(必撿稀有掉落|怪物控制|掛機設定|道具設定)|^[▼▶]?\s*地圖輪替$/.test(title) || el.closest('[role="tabpanel"][aria-label="道具"]')) return 'settings';
+    if (/^(必撿稀有掉落|怪物控制|掛機設定|道具設定)|^[▼▶]?\s*地圖輪替$/.test(title) || el.closest(ITEM_TABPANEL_SEL)) return 'settings';
     if (textOnly && title === '角色') return 'vitals';
     if (textOnly && /^(地點與戰況|戰鬥訊息)$/.test(title)) return 'status';
     if (textOnly && el.closest('.xp-sunken')) return 'items';
@@ -9556,7 +9429,7 @@ try {
       invalidateRareRoots(r);
       if (r.type === 'attributes' && !el.matches('fieldset') && !el.querySelector('fieldset') &&
           !el.matches(hudSkillControls) && !el.querySelector(hudSkillControls) &&
-          !el.matches('[role="tabpanel"][aria-label="道具"]') && !el.querySelector('[role="tabpanel"][aria-label="道具"]')) continue;
+          !el.matches(ITEM_TABPANEL_SEL) && !el.querySelector(ITEM_TABPANEL_SEL)) continue;
       if (r.type === 'childList') r.addedNodes.forEach((n) => {
         if (n.nodeType !== 1) return;
         n.querySelectorAll?.('.log-window .log-line').forEach(line => queueLogLine(line));
@@ -9593,7 +9466,7 @@ try {
 
   // MVP 雷達（個人 MVP 時刻表）：融入儀表盤頂部與分頁，點選視窗外畫面自動關閉（儀表盤保留）
   function createMvpSchedule() {
-    const schedules = {"俄塞里斯":[["夢羅克金字塔 4樓","moc_pryd04",3600000,600000]],"巴風特":[["普隆德拉迷宮森林 3樓","prt_maze03",7200000,600000]],"死靈":[["吉芬地下密穴 3樓","gef_dun02",7200000,600000]],"蜂后":[["妙勒妙勒尼山脈北區 04","mjolnir_04",7200000,600000]],"黃金蟲":[["普隆德拉地下水道 4樓","prt_sewb4",3600000,600000]],"獸人英雄":[["吉芬原野 02","gef_fild02",86400000,600000],["西邊 獸人村","gef_fild14",3600000,600000]],"海盜之王":[["艾爾貝塔沈船 2樓","treasure02",7200000,600000]],"虎王":[["斐揚森林 11","pay_fild11",7200000,600000]],"蟻后":[["夢羅克螞蟻地獄密穴 2樓","anthell02",7200000,600000]],"月夜貓":[["斐揚洞穴 5樓(廢村)","pay_dun04",3600000,600000]],"法老王":[["夢羅克人面獅身像 地下 5樓","in_sphinx5",3600000,600000]],"皮里恩":[["蘇克拉特沙漠 17","moc_fild17",7200000,600000]],"獸人酋長":[["獸人村","gef_fild10",7200000,600000]],"冰暴騎士":[["薑餅城玩具分類場","xmas_dun02",3600000,600000]],"卡崙":[["薑餅城原野","xmas_fild01",7200000,600000]],"黑暗之王":[["克雷斯特漢姆古城 地下公墓","gl_chyard",3600000,600000]],"烏龜將軍":[["舊良宮","tur_dun04",3600000,600000]],"死靈騎士":[["尼芙菲姆 鬼峽谷","nif_fild02",7980000,0]],"德古拉男爵":[["吉芬地下密穴 2樓","gef_dun01",3600000,600000]],"墨蛇君":[["崑崙武陵道院","gon_dun03",5650000,600000]],"元靈武士":[["天津町 地下神舍","ama_dun03",5460000,600000]],"古埃及王":[["夢羅克金字塔 地下 2樓","moc_pryd06",3600000,600000]],"塔奧群卡":[["克魔島西邊洞穴加露","beach_dun",18000000,600000]],"RSX-0806":[["艾音貝赫礦山 2樓","ein_dun02",7500000,600000]],"白素貞":[["龍之城審良宮","lou_dun03",7000000,600000]],"騎士領主 賽依連":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"十字刺客 艾勒梅斯":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"神工匠 哈沃得":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"神官 瑪嘉雷特":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"神射手 迪文":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"超魔導師 凱特莉娜":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"闇●劍士 賽尼亞":[["活體實驗研究所 地下 2樓","lhz_dun02",7200000,600000]],"貝思波":[["優配擂斯中心部","jupe_core",7200000,600000]],"嗒妮小姐":[["哎喲泰雅 古神殿內部","ayo_dun02",25200000,600000]],"迪塔勒泰晤勒斯":[["毀葛深淵湖水 地下洞穴 3樓","abyss_03",10800000,600000]],"齊爾-D-01":[["機械娃娃工廠 2樓","kh_dun02",7200000,3600000]],"蘭特克力斯":[["毀葛奧丁神殿北區","odin_tem03",28800000,600000]],"幽暗夢魘":[["拉赫神殿聖域二樓中區","ra_san05",18000000,600000]],"阿特羅斯":[["拉赫歐茲峽谷 02","ra_fild02",14400000,600000],["拉赫 伊達平原 03","ra_fild03",10800000,600000],["拉赫 阿巫敦拉草原 04","ra_fild04",18000000,600000]],"伊夫利特":[["菲音斯 托爾火山洞穴 3樓","thor_v03",39600000,600000]],"墮落大神官 悉潘":[["無名島修道院 地下1樓","abbey02",7200000,600000]],"詛咒蠅王":[["無名島修道院 地下2樓","abbey03",43200000,600000]],"青冠龍":[["莫斯科森林最深處","mosk_dun03",7200000,600000]]};
+    const schedules = {"俄塞里斯":[["夢羅克金字塔 4樓","moc_pryd04",3600000,600000]],"巴風特":[["普隆德拉迷宮森林 3樓","prt_maze03",7200000,600000]],"死靈":[["吉芬地下密穴 3樓","gef_dun02",7200000,600000],["公會地下密穴（艾爾帕蘭）","gld_dun02",28800000,600000]],"蜂后":[["妙勒妙勒尼山脈北區 04","mjolnir_04",7200000,600000]],"黃金蟲":[["普隆德拉地下水道 4樓","prt_sewb4",3600000,600000]],"獸人英雄":[["吉芬原野 02","gef_fild02",86400000,600000],["西邊 獸人村","gef_fild14",3600000,600000]],"海盜之王":[["艾爾貝塔沈船 2樓","treasure02",7200000,600000]],"虎王":[["斐揚森林 11","pay_fild11",7200000,600000],["公會地下密穴（斐揚）","gld_dun01",28800000,600000]],"蟻后":[["夢羅克螞蟻地獄密穴 2樓","anthell02",7200000,600000],["公會地下密穴（普隆德拉）","gld_dun03",28800000,600000]],"月夜貓":[["斐揚洞穴 5樓(廢村)","pay_dun04",3600000,600000]],"法老王":[["夢羅克人面獅身像 地下 5樓","in_sphinx5",3600000,600000]],"皮里恩":[["蘇克拉特沙漠 17","moc_fild17",7200000,600000]],"獸人酋長":[["獸人村","gef_fild10",7200000,600000]],"冰暴騎士":[["薑餅城玩具分類場","xmas_dun02",3600000,600000]],"卡崙":[["薑餅城原野","xmas_fild01",7200000,600000]],"黑暗之王":[["克雷斯特漢姆古城 地下公墓","gl_chyard",3600000,600000],["公會地下密穴（吉芬）","gld_dun04",28800000,600000]],"烏龜將軍":[["舊良宮","tur_dun04",3600000,600000]],"死靈騎士":[["尼芙菲姆 鬼峽谷","nif_fild02",7980000,0]],"德古拉男爵":[["吉芬地下密穴 2樓","gef_dun01",3600000,600000]],"墨蛇君":[["崑崙武陵道院","gon_dun03",5650000,600000]],"元靈武士":[["天津町 地下神舍","ama_dun03",5460000,600000]],"古埃及王":[["夢羅克金字塔 地下 2樓","moc_pryd06",3600000,600000]],"塔奧群卡":[["克魔島西邊洞穴加露","beach_dun",18000000,600000]],"RSX-0806":[["艾音貝赫礦山 2樓","ein_dun02",7500000,600000]],"白素貞":[["龍之城審良宮","lou_dun03",7000000,600000]],"騎士領主 賽依連":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"十字刺客 艾勒梅斯":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"神工匠 哈沃得":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"神官 瑪嘉雷特":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"神射手 迪文":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"超魔導師 凱特莉娜":[["活體實驗研究所 地下 3樓","lhz_dun03",6000000,1800000]],"闇●劍士 賽尼亞":[["活體實驗研究所 地下 2樓","lhz_dun02",7200000,600000]],"貝思波":[["優配擂斯中心部","jupe_core",7200000,600000]],"嗒妮小姐":[["哎喲泰雅 古神殿內部","ayo_dun02",25200000,600000]],"迪塔勒泰晤勒斯":[["毀葛深淵湖水 地下洞穴 3樓","abyss_03",10800000,600000]],"齊爾-D-01":[["機械娃娃工廠 2樓","kh_dun02",7200000,3600000]],"蘭特克力斯":[["毀葛奧丁神殿北區","odin_tem03",28800000,600000]],"幽暗夢魘":[["拉赫神殿聖域二樓中區","ra_san05",18000000,600000]],"阿特羅斯":[["拉赫歐茲峽谷 02","ra_fild02",14400000,600000],["拉赫 伊達平原 03","ra_fild03",10800000,600000],["拉赫 阿巫敦拉草原 04","ra_fild04",18000000,600000]],"伊夫利特":[["菲音斯 托爾火山洞穴 3樓","thor_v03",39600000,600000]],"墮落大神官 悉潘":[["無名島修道院 地下1樓","abbey02",7200000,600000]],"詛咒蠅王":[["無名島修道院 地下2樓","abbey03",43200000,600000]],"青冠龍":[["莫斯科森林最深處","mosk_dun03",7200000,600000]]};
     const format = new Intl.DateTimeFormat('zh-TW', {
       timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
@@ -9671,597 +9544,130 @@ try {
     }
 
     const style = node('style', `
-      #roi-helper-mvp-open {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 4px;
-        border: 0;
-        border-bottom: 2px solid transparent;
-        background: transparent;
-      }
-      #roi-helper-mvp-open:hover,
-      #roi-helper-mvp-open[aria-expanded="true"] {
-        border-bottom-color: var(--roi-info);
-        color: var(--roi-title-text);
-        background: var(--roi-surface);
-      }
-      #roi-helper-mvp-open .badge {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 16px;
-        height: 16px;
-        padding: 0 4px;
-        border-radius: 999px;
-        background: var(--roi-warn-soft);
-        color: var(--roi-warning);
-        border: 1px solid color-mix(in srgb, var(--roi-warning) 45%, transparent);
-        font-size: 10.5px;
-        font-weight: 800;
-        font-variant-numeric: tabular-nums;
-      }
+      #roi-helper-mvp-open { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-bottom: 2px solid transparent; background: transparent; }
+      #roi-helper-mvp-open:hover, #roi-helper-mvp-open[aria-expanded="true"] { border-bottom-color: var(--roi-info); color: var(--roi-title-text); background: var(--roi-surface); }
+      #roi-helper-mvp-open .badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--roi-warn-soft); color: var(--roi-warning); border: 1px solid color-mix(in srgb, var(--roi-warning) 45%, transparent); font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums; }
       #roi-helper-mvp-open .badge:empty { display: none; }
-
       #roi-helper-mvp-open:focus-visible { outline: 2px solid var(--roi-info); outline-offset: 2px; }
     `);
     document.head.append(style);
     function mountRadarStyle() {
       const radarStyle = node('style', `
-      #roi-helper-mvp-panel {
-        position: fixed;
-        inset: 0;
-        margin: auto;
-        z-index: 2147483647;
-        box-sizing: border-box;
-        width: min(920px, calc(100vw - 24px));
-        height: fit-content;
-        max-height: 84vh;
-        max-height: 84dvh;
-        padding: 0;
-        background: var(--roi-surface);
-        backdrop-filter: blur(10px);
-        color: var(--roi-text);
-        border: 1px solid var(--roi-frame);
-        border-radius: var(--roi-radius);
-        box-shadow: 0 18px 48px var(--roi-shadow);
-        font: 13px/1.45 system-ui, -apple-system, "Microsoft JhengHei", sans-serif;
-        overflow: hidden;
-      }
+      #roi-helper-mvp-panel { position: fixed; inset: 0; margin: auto; z-index: 2147483647; box-sizing: border-box; width: min(920px, calc(100vw - 24px)); height: fit-content; max-height: 84vh; max-height: 84dvh; padding: 0; background: var(--roi-surface); backdrop-filter: blur(10px); color: var(--roi-text); border: 1px solid var(--roi-frame); border-radius: var(--roi-radius); box-shadow: 0 18px 48px var(--roi-shadow); font: 13px/1.45 system-ui, -apple-system, "Microsoft JhengHei", sans-serif; overflow: hidden; }
       #roi-helper-mvp-panel:not([open]) { display: none; }
       #roi-helper-mvp-panel[open] { display: flex; flex-direction: column; }
-
-      #roi-helper-mvp-panel button {
-        border: 1px solid var(--roi-edge);
-        background: var(--roi-btn-bg);
-        color: var(--roi-text);
-        border-radius: var(--roi-radius-sm);
-        padding: 5px 11px;
-        font: inherit;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background .15s ease, border-color .15s ease, color .15s ease;
-      }
-      #roi-helper-mvp-panel button:hover {
-        background: var(--roi-hover);
-        border-color: var(--roi-frame);
-      }
-      #roi-helper-mvp-panel button:focus-visible,
-      #roi-helper-mvp-panel input:focus-visible {
-        outline: 2px solid var(--roi-info);
-        outline-offset: 2px;
-      }
-
-      #roi-helper-mvp-panel header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 11px 16px;
-        background: var(--roi-title);
-        border-bottom: 1px solid var(--roi-edge);
-      }
-      #roi-helper-mvp-panel .title-wrap {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        min-width: 0;
-      }
-      #roi-helper-mvp-panel .title-row {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      #roi-helper-mvp-panel h2 {
-        margin: 0;
-        color: var(--roi-title-text);
-        font-size: 15.5px;
-        font-weight: 750;
-        letter-spacing: .01em;
-      }
-      #roi-helper-mvp-panel .header-actions {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-shrink: 0;
-      }
-      #roi-helper-mvp-panel .btn-ghost {
-        background: color-mix(in srgb, var(--roi-title-text) 10%, transparent);
-        border-color: color-mix(in srgb, var(--roi-title-text) 24%, transparent);
-        color: var(--roi-title-text);
-      }
-      #roi-helper-mvp-panel .btn-ghost:hover {
-        background: color-mix(in srgb, var(--roi-title-text) 20%, transparent);
-      }
-
-      #roi-helper-mvp-panel .toolbar {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 9px 16px;
-        background: var(--roi-panel);
-        border-bottom: 1px solid var(--roi-edge-soft);
-        font-size: 12.5px;
-      }
-      #roi-helper-mvp-panel .toolbar label {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        color: var(--roi-text);
-        cursor: pointer;
-      }
-      #roi-helper-mvp-panel .toolbar input[type="checkbox"],
-      #roi-helper-mvp-panel .mvp-rotation input[type="checkbox"] {
-        accent-color: var(--roi-info);
-      }
-      #roi-helper-mvp-panel .filters {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-      }
-      #roi-helper-mvp-panel .filter-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 4px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--roi-edge-soft);
-        background: var(--roi-surface);
-        color: var(--roi-muted);
-        font-size: 12px;
-        font-weight: 600;
-        white-space: nowrap;
-      }
-      #roi-helper-mvp-panel .filter-chip:hover {
-        border-color: var(--roi-frame);
-        color: var(--roi-text);
-      }
-      #roi-helper-mvp-panel .filter-chip[aria-pressed="true"] {
-        background: var(--roi-selected);
-        border-color: var(--roi-frame);
-        color: var(--roi-title-text);
-        font-weight: 700;
-      }
-      #roi-helper-mvp-panel .filter-chip .count {
-        padding: 0 5px;
-        border-radius: 999px;
-        background: var(--roi-panel);
-        color: var(--roi-muted);
-        font-size: 11px;
-        font-variant-numeric: tabular-nums;
-      }
-      #roi-helper-mvp-panel .filter-chip[aria-pressed="true"] .count {
-        background: var(--roi-surface);
-        color: var(--roi-info);
-      }
-
-      #roi-helper-mvp-panel .search-wrap {
-        position: relative;
-        flex: 1 1 200px;
-        max-width: 260px;
-      }
-      #roi-helper-mvp-panel .search-input {
-        width: 100%;
-        box-sizing: border-box;
-        padding: 5px 28px 5px 10px;
-        border: 1px solid var(--roi-edge);
-        border-radius: var(--roi-radius-sm);
-        background: var(--roi-inset);
-        color: var(--roi-text);
-        font: inherit;
-        font-size: 12.5px;
-      }
+      #roi-helper-mvp-panel button { border: 1px solid var(--roi-edge); background: var(--roi-btn-bg); color: var(--roi-text); border-radius: var(--roi-radius-sm); padding: 5px 11px; font: inherit; font-weight: 600; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
+      #roi-helper-mvp-panel button:hover { background: var(--roi-hover); border-color: var(--roi-frame); }
+      #roi-helper-mvp-panel button:focus-visible, #roi-helper-mvp-panel input:focus-visible { outline: 2px solid var(--roi-info); outline-offset: 2px; }
+      #roi-helper-mvp-panel header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 16px; background: var(--roi-title); border-bottom: 1px solid var(--roi-edge); }
+      #roi-helper-mvp-panel .title-wrap { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      #roi-helper-mvp-panel .title-row { display: flex; align-items: center; gap: 8px; }
+      #roi-helper-mvp-panel h2 { margin: 0; color: var(--roi-title-text); font-size: 15.5px; font-weight: 750; letter-spacing: .01em; }
+      #roi-helper-mvp-panel .header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+      #roi-helper-mvp-panel .btn-ghost { background: color-mix(in srgb, var(--roi-title-text) 10%, transparent); border-color: color-mix(in srgb, var(--roi-title-text) 24%, transparent); color: var(--roi-title-text); }
+      #roi-helper-mvp-panel .btn-ghost:hover { background: color-mix(in srgb, var(--roi-title-text) 20%, transparent); }
+      #roi-helper-mvp-panel .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 16px; background: var(--roi-panel); border-bottom: 1px solid var(--roi-edge-soft); font-size: 12.5px; }
+      #roi-helper-mvp-panel .toolbar label { display: inline-flex; align-items: center; gap: 5px; color: var(--roi-text); cursor: pointer; }
+      #roi-helper-mvp-panel .toolbar input[type="checkbox"], #roi-helper-mvp-panel .mvp-rotation input[type="checkbox"] { accent-color: var(--roi-info); }
+      #roi-helper-mvp-panel .filters { display: flex; flex-wrap: wrap; gap: 6px; }
+      #roi-helper-mvp-panel .filter-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--roi-edge-soft); background: var(--roi-surface); color: var(--roi-muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+      #roi-helper-mvp-panel .filter-chip:hover { border-color: var(--roi-frame); color: var(--roi-text); }
+      #roi-helper-mvp-panel .filter-chip[aria-pressed="true"] { background: var(--roi-selected); border-color: var(--roi-frame); color: var(--roi-title-text); font-weight: 700; }
+      #roi-helper-mvp-panel .filter-chip .count { padding: 0 5px; border-radius: 999px; background: var(--roi-panel); color: var(--roi-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+      #roi-helper-mvp-panel .filter-chip[aria-pressed="true"] .count { background: var(--roi-surface); color: var(--roi-info); }
+      #roi-helper-mvp-panel .search-wrap { position: relative; flex: 1 1 200px; max-width: 260px; }
+      #roi-helper-mvp-panel .search-input { width: 100%; box-sizing: border-box; padding: 5px 28px 5px 10px; border: 1px solid var(--roi-edge); border-radius: var(--roi-radius-sm); background: var(--roi-inset); color: var(--roi-text); font: inherit; font-size: 12.5px; }
       #roi-helper-mvp-panel .search-input::placeholder { color: var(--roi-muted); }
-      #roi-helper-mvp-panel .search-clear {
-        position: absolute;
-        right: 4px;
-        top: 50%;
-        transform: translateY(-50%);
-        padding: 1px 6px;
-        border: none;
-        background: transparent;
-        color: var(--roi-muted);
-        font-size: 14px;
-        line-height: 1;
-      }
-      #roi-helper-mvp-panel .search-clear:hover {
-        background: transparent;
-        color: var(--roi-text);
-      }
-
-      #roi-helper-mvp-panel .mvp-rotation {
-        padding: 7px 16px;
-        background: var(--roi-inset);
-        border-bottom: 1px solid var(--roi-edge-soft);
-        font-size: 12.5px;
-      }
-      #roi-helper-mvp-panel .mvp-rotation > summary {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        cursor: pointer;
-        font-weight: 700;
-        color: var(--roi-title-text);
-        user-select: none;
-        list-style: none;
-      }
+      #roi-helper-mvp-panel .search-clear { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); padding: 1px 6px; border: none; background: transparent; color: var(--roi-muted); font-size: 14px; line-height: 1; }
+      #roi-helper-mvp-panel .search-clear:hover { background: transparent; color: var(--roi-text); }
+      #roi-helper-mvp-panel .mvp-rotation { padding: 7px 16px; background: var(--roi-inset); border-bottom: 1px solid var(--roi-edge-soft); font-size: 12.5px; }
+      #roi-helper-mvp-panel .mvp-rotation > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 700; color: var(--roi-title-text); user-select: none; list-style: none; }
       #roi-helper-mvp-panel .mvp-rotation > summary::-webkit-details-marker { display: none; }
-      #roi-helper-mvp-panel .mvp-rotation > summary::before {
-        content: '▸';
-        display: inline-block;
-        font-size: 11px;
-        color: var(--roi-muted);
-        transition: transform .15s ease;
-      }
+      #roi-helper-mvp-panel .mvp-rotation > summary::before { content: '▸'; display: inline-block; font-size: 11px; color: var(--roi-muted); transition: transform .15s ease; }
       #roi-helper-mvp-panel .mvp-rotation[open] > summary::before { transform: rotate(90deg); }
       #roi-helper-mvp-panel .mvp-rotation[hidden], #roi-helper-mvp-panel button[hidden] { display:none; }
-      #roi-helper-mvp-panel .route-body {
-        display:grid; gap:7px; max-height:min(36vh,310px); overflow:auto; overscroll-behavior:contain; padding-top:6px;
-      }
+      #roi-helper-mvp-panel .route-body { display:grid; gap:7px; max-height:min(36vh,310px); overflow:auto; overscroll-behavior:contain; padding-top:6px; }
       #roi-helper-mvp-panel .mvp-rotation-list { list-style:none; margin:0; padding:0; display:grid; gap:3px; }
       #roi-helper-mvp-panel .mvp-rotation-list:empty { display:none; }
-      #roi-helper-mvp-panel .mvp-rotation-list li {
-        display:flex; gap:6px; align-items:center; padding:4px 6px; background:var(--roi-surface); border-radius:5px;
-      }
+      #roi-helper-mvp-panel .mvp-rotation-list li { display:flex; gap:6px; align-items:center; padding:4px 6px; background:var(--roi-surface); border-radius:5px; }
       #roi-helper-mvp-panel .mvp-rotation-list li > span { flex:1; min-width:0; overflow-wrap:anywhere; }
       #roi-helper-mvp-panel .mvp-rotation-list li > small { max-width:6em; }
       #roi-helper-mvp-panel .mvp-rotation-list button, #roi-helper-mvp-panel [data-route-map] { padding:3px 7px; white-space:nowrap; }
-      #roi-helper-mvp-panel [data-route-map][aria-pressed="true"], #roi-helper-mvp-panel [data-route-save] {
-        background:var(--roi-selected); border-color:var(--roi-frame); color:var(--roi-title-text);
-      }
-      #roi-helper-mvp-panel .route-body input[type="number"] {
-        width:58px; box-sizing:border-box; padding:3px; border-radius:4px; background:var(--roi-inset); border:1px solid var(--roi-edge); color:var(--roi-text);
-      }
+      #roi-helper-mvp-panel [data-route-map][aria-pressed="true"], #roi-helper-mvp-panel [data-route-save] { background:var(--roi-selected); border-color:var(--roi-frame); color:var(--roi-title-text); }
+      #roi-helper-mvp-panel .route-body input[type="number"] { width:58px; box-sizing:border-box; padding:3px; border-radius:4px; background:var(--roi-inset); border:1px solid var(--roi-edge); color:var(--roi-text); }
       #roi-helper-mvp-panel .route-options, #roi-helper-mvp-panel .mvp-rotation-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
       #roi-helper-mvp-panel .route-options label { display:inline-flex; align-items:center; gap:4px; }
       #roi-helper-mvp-panel .route-message { color:var(--roi-info); }
       #roi-helper-mvp-panel .route-message[data-error="true"] { color:var(--roi-danger); }
       #roi-helper-mvp-panel .mvp-rotation-list [data-alive] { color:var(--roi-success); }
       #roi-helper-mvp-panel .route-body[inert] { opacity:.75; }
-      @media (max-width:520px), (max-height:550px) {
-        #roi-helper-mvp-panel[open] { overflow:auto; }
-        #roi-helper-mvp-panel[open] > * { flex-shrink:0; }
-        #roi-helper-mvp-panel[open] main { min-height:145px; max-height:48vh; }
-        #roi-helper-mvp-panel .mvp-rotation { padding:6px 8px; }
-        #roi-helper-mvp-panel .mvp-rotation-list li { flex-wrap:wrap; gap:4px; }
-        #roi-helper-mvp-panel .mvp-rotation-list li > span { min-width:90px; }
+      @media (max-width:520px), (max-height:550px) { #roi-helper-mvp-panel[open] { overflow:auto; }
+      #roi-helper-mvp-panel[open] > * { flex-shrink:0; }
+      #roi-helper-mvp-panel[open] main { min-height:145px; max-height:48vh; }
+      #roi-helper-mvp-panel .mvp-rotation { padding:6px 8px; }
+      #roi-helper-mvp-panel .mvp-rotation-list li { flex-wrap:wrap; gap:4px; }
+      #roi-helper-mvp-panel .mvp-rotation-list li > span { min-width:90px; }
       }
       #roi-helper-mvp-panel small { color: var(--roi-muted); font-size: 12px; }
-
-      #roi-helper-mvp-panel main {
-        padding: 14px 16px;
-        overflow: auto;
-        overscroll-behavior: contain;
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-        scrollbar-width: thin;
-      }
-      #roi-helper-mvp-panel .notice-bar {
-        margin: 0;
-        padding: 8px 12px;
-        border-radius: 8px;
-        background: var(--roi-panel);
-        border: 1px solid var(--roi-edge-soft);
-        color: var(--roi-text);
-        font-size: 12px;
-      }
-      #roi-helper-mvp-panel .notice-bar.warn {
-        background: var(--roi-warn-soft);
-        border-color: color-mix(in srgb, var(--roi-warning) 45%, var(--roi-edge));
-        color: var(--roi-warning);
-      }
-
-      #roi-helper-mvp-panel .group-section {
-        display: flex;
-        flex-direction: column;
-        gap: 9px;
-      }
-      #roi-helper-mvp-panel .group-header {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding-bottom: 5px;
-        border-bottom: 1px solid var(--roi-edge-soft);
-        color: var(--roi-text);
-        font-size: 12.5px;
-        font-weight: 700;
-        letter-spacing: .02em;
-      }
-      #roi-helper-mvp-panel .group-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        flex-shrink: 0;
-      }
+      #roi-helper-mvp-panel main { padding: 14px 16px; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 14px; scrollbar-width: thin; }
+      #roi-helper-mvp-panel .notice-bar { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--roi-panel); border: 1px solid var(--roi-edge-soft); color: var(--roi-text); font-size: 12px; }
+      #roi-helper-mvp-panel .notice-bar.warn { background: var(--roi-warn-soft); border-color: color-mix(in srgb, var(--roi-warning) 45%, var(--roi-edge)); color: var(--roi-warning); }
+      #roi-helper-mvp-panel .group-section { display: flex; flex-direction: column; gap: 9px; }
+      #roi-helper-mvp-panel .group-header { display: flex; align-items: center; gap: 8px; padding-bottom: 5px; border-bottom: 1px solid var(--roi-edge-soft); color: var(--roi-text); font-size: 12.5px; font-weight: 700; letter-spacing: .02em; }
+      #roi-helper-mvp-panel .group-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
       #roi-helper-mvp-panel .group-dot.window { background: var(--roi-warning); box-shadow: 0 0 6px color-mix(in srgb, var(--roi-warning) 55%, transparent); }
       #roi-helper-mvp-panel .group-dot.upcoming { background: var(--roi-info); }
       #roi-helper-mvp-panel .group-dot.passed { background: var(--roi-success); }
       #roi-helper-mvp-panel .group-dot.unknown { background: var(--roi-muted); }
-      #roi-helper-mvp-panel .group-count {
-        color: var(--roi-muted);
-        font-size: 11.5px;
-        font-weight: 500;
-      }
-
-      #roi-helper-mvp-panel .cards-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
-        gap: 10px;
-        align-items: stretch;
-      }
-
-      #roi-helper-mvp-panel article.mvp-card {
-        position: relative;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        gap: 9px;
-        padding: 11px 12px 11px 13px;
-        background: var(--roi-panel);
-        border: 1px solid var(--roi-edge-soft);
-        border-left-width: 3.5px;
-        border-radius: 9px;
-        transition: border-color .15s ease, background .15s ease;
-      }
-      #roi-helper-mvp-panel article.mvp-card:hover {
-        border-color: var(--roi-frame);
-      }
-      #roi-helper-mvp-panel article.mvp-card[data-state="window"] {
-        border-left-color: var(--roi-warning);
-      }
-      #roi-helper-mvp-panel article.mvp-card[data-state="upcoming"] {
-        border-left-color: var(--roi-info);
-      }
-      #roi-helper-mvp-panel article.mvp-card[data-state="passed"] {
-        border-left-color: var(--roi-success);
-      }
-      #roi-helper-mvp-panel article.mvp-card[data-state="unknown"] {
-        border-left-color: var(--roi-edge);
-        opacity: .9;
-      }
-
-      #roi-helper-mvp-panel .boss-head {
-        display: flex;
-        align-items: center;
-        gap: 11px;
-      }
-      #roi-helper-mvp-panel .portrait {
-        flex: 0 0 60px;
-        height: 60px;
-        display: grid;
-        place-items: center;
-        border: 1px solid var(--roi-edge-soft);
-        border-radius: 8px;
-        background: var(--roi-inset);
-        overflow: hidden;
-      }
-      #roi-helper-mvp-panel canvas {
-        width: 60px;
-        height: 60px;
-        image-rendering: pixelated;
-      }
-      #roi-helper-mvp-panel .no-portrait {
-        color: var(--roi-muted);
-        font-size: 11px;
-      }
-      #roi-helper-mvp-panel .boss-info {
-        flex: 1;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-      }
-      #roi-helper-mvp-panel .boss-title-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      #roi-helper-mvp-panel h3 {
-        margin: 0;
-        color: var(--roi-text);
-        font-size: 15px;
-        font-weight: 700;
-        letter-spacing: .01em;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      #roi-helper-mvp-panel .status-pill {
-        flex-shrink: 0;
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 11px;
-        font-weight: 700;
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
-        background: var(--roi-surface);
-        color: var(--roi-muted);
-        border: 1px solid var(--roi-edge-soft);
-      }
-      #roi-helper-mvp-panel .status-pill[data-state="window"] {
-        background: var(--roi-warn-soft);
-        border-color: color-mix(in srgb, var(--roi-warning) 45%, transparent);
-        color: var(--roi-warning);
-      }
-      #roi-helper-mvp-panel .status-pill[data-state="upcoming"] {
-        background: var(--roi-info-soft);
-        border-color: color-mix(in srgb, var(--roi-info) 45%, transparent);
-        color: var(--roi-info);
-      }
-      #roi-helper-mvp-panel .status-pill[data-state="passed"] {
-        background: var(--roi-ok-soft);
-        border-color: color-mix(in srgb, var(--roi-success) 45%, transparent);
-        color: var(--roi-success);
-      }
-
-      #roi-helper-mvp-panel .kill-meta {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        color: var(--roi-muted);
-        font-size: 11.5px;
-        font-variant-numeric: tabular-nums;
-      }
-      #roi-helper-mvp-panel .source-tag {
-        padding: 1px 6px;
-        border-radius: 4px;
-        background: var(--roi-info-soft);
-        color: var(--roi-info);
-        font-size: 10.5px;
-        font-weight: 600;
-      }
-
-      #roi-helper-mvp-panel .maps-list {
-        display: flex;
-        flex-direction: column;
-        gap: 7px;
-        padding-top: 8px;
-        border-top: 1px solid var(--roi-edge-soft);
-      }
-      #roi-helper-mvp-panel .multi-map-hint {
-        color: var(--roi-muted);
-        font-size: 11px;
-      }
-      #roi-helper-mvp-panel .map-row {
-        display: flex;
-        flex-direction: column;
-        gap: 5px;
-        padding: 7px 9px;
-        border-radius: 7px;
-        background: var(--roi-surface);
-        border: 1px solid var(--roi-edge-soft);
-      }
-      #roi-helper-mvp-panel .map-top {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      #roi-helper-mvp-panel .map-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        padding: 4px 9px;
-        background: var(--roi-panel);
-        border-color: var(--roi-edge);
-        color: var(--roi-text);
-        font-size: 12px;
-        font-weight: 600;
-        text-align: left;
-      }
-      #roi-helper-mvp-panel .map-btn:hover {
-        background: var(--roi-selected);
-        border-color: var(--roi-frame);
-        color: var(--roi-title-text);
-      }
-      #roi-helper-mvp-panel .map-btn::after {
-        content: '前往 ›';
-        color: var(--roi-info);
-        font-size: 11px;
-        font-weight: 600;
-      }
-      #roi-helper-mvp-panel .interval-tag {
-        color: var(--roi-muted);
-        font-size: 11px;
-        white-space: nowrap;
-        font-variant-numeric: tabular-nums;
-      }
-      #roi-helper-mvp-panel .window-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        font-size: 12px;
-      }
-      #roi-helper-mvp-panel .window-label {
-        color: var(--roi-muted);
-        font-size: 11.5px;
-      }
-      #roi-helper-mvp-panel .time {
-        color: var(--roi-warning);
-        font-weight: 700;
-        font-variant-numeric: tabular-nums;
-      }
-      #roi-helper-mvp-panel .progress-track {
-        height: 4px;
-        border-radius: 999px;
-        background: var(--roi-inset);
-        overflow: hidden;
-      }
-      #roi-helper-mvp-panel .progress-fill {
-        height: 100%;
-        border-radius: 999px;
-        background: var(--roi-info);
-      }
+      #roi-helper-mvp-panel .group-count { color: var(--roi-muted); font-size: 11.5px; font-weight: 500; }
+      #roi-helper-mvp-panel .cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 10px; align-items: stretch; }
+      #roi-helper-mvp-panel article.mvp-card { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 9px; padding: 11px 12px 11px 13px; background: var(--roi-panel); border: 1px solid var(--roi-edge-soft); border-left-width: 3.5px; border-radius: 9px; transition: border-color .15s ease, background .15s ease; }
+      #roi-helper-mvp-panel article.mvp-card:hover { border-color: var(--roi-frame); }
+      #roi-helper-mvp-panel article.mvp-card[data-state="window"] { border-left-color: var(--roi-warning); }
+      #roi-helper-mvp-panel article.mvp-card[data-state="upcoming"] { border-left-color: var(--roi-info); }
+      #roi-helper-mvp-panel article.mvp-card[data-state="passed"] { border-left-color: var(--roi-success); }
+      #roi-helper-mvp-panel article.mvp-card[data-state="unknown"] { border-left-color: var(--roi-edge); opacity: .9; }
+      #roi-helper-mvp-panel .boss-head { display: flex; align-items: center; gap: 11px; }
+      #roi-helper-mvp-panel .portrait { flex: 0 0 60px; height: 60px; display: grid; place-items: center; border: 1px solid var(--roi-edge-soft); border-radius: 8px; background: var(--roi-inset); overflow: hidden; }
+      #roi-helper-mvp-panel canvas { width: 60px; height: 60px; image-rendering: pixelated; }
+      #roi-helper-mvp-panel .no-portrait { color: var(--roi-muted); font-size: 11px; }
+      #roi-helper-mvp-panel .boss-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+      #roi-helper-mvp-panel .boss-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      #roi-helper-mvp-panel h3 { margin: 0; color: var(--roi-text); font-size: 15px; font-weight: 700; letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #roi-helper-mvp-panel .status-pill { flex-shrink: 0; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; background: var(--roi-surface); color: var(--roi-muted); border: 1px solid var(--roi-edge-soft); }
+      #roi-helper-mvp-panel .status-pill[data-state="window"] { background: var(--roi-warn-soft); border-color: color-mix(in srgb, var(--roi-warning) 45%, transparent); color: var(--roi-warning); }
+      #roi-helper-mvp-panel .status-pill[data-state="upcoming"] { background: var(--roi-info-soft); border-color: color-mix(in srgb, var(--roi-info) 45%, transparent); color: var(--roi-info); }
+      #roi-helper-mvp-panel .status-pill[data-state="passed"] { background: var(--roi-ok-soft); border-color: color-mix(in srgb, var(--roi-success) 45%, transparent); color: var(--roi-success); }
+      #roi-helper-mvp-panel .kill-meta { display: flex; align-items: center; gap: 6px; color: var(--roi-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+      #roi-helper-mvp-panel .source-tag { padding: 1px 6px; border-radius: 4px; background: var(--roi-info-soft); color: var(--roi-info); font-size: 10.5px; font-weight: 600; }
+      #roi-helper-mvp-panel .maps-list { display: flex; flex-direction: column; gap: 7px; padding-top: 8px; border-top: 1px solid var(--roi-edge-soft); }
+      #roi-helper-mvp-panel .multi-map-hint { color: var(--roi-muted); font-size: 11px; }
+      #roi-helper-mvp-panel .map-row { display: flex; flex-direction: column; gap: 5px; padding: 7px 9px; border-radius: 7px; background: var(--roi-surface); border: 1px solid var(--roi-edge-soft); }
+      #roi-helper-mvp-panel .map-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+      #roi-helper-mvp-panel .map-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; background: var(--roi-panel); border-color: var(--roi-edge); color: var(--roi-text); font-size: 12px; font-weight: 600; text-align: left; }
+      #roi-helper-mvp-panel .map-btn:hover { background: var(--roi-selected); border-color: var(--roi-frame); color: var(--roi-title-text); }
+      #roi-helper-mvp-panel .map-btn::after { content: '前往 ›'; color: var(--roi-info); font-size: 11px; font-weight: 600; }
+      #roi-helper-mvp-panel .interval-tag { color: var(--roi-muted); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      #roi-helper-mvp-panel .window-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+      #roi-helper-mvp-panel .window-label { color: var(--roi-muted); font-size: 11.5px; }
+      #roi-helper-mvp-panel .time { color: var(--roi-warning); font-weight: 700; font-variant-numeric: tabular-nums; }
+      #roi-helper-mvp-panel .progress-track { height: 4px; border-radius: 999px; background: var(--roi-inset); overflow: hidden; }
+      #roi-helper-mvp-panel .progress-fill { height: 100%; border-radius: 999px; background: var(--roi-info); }
       #roi-helper-mvp-panel .progress-fill[data-state="window"] { background: var(--roi-warning); }
       #roi-helper-mvp-panel .progress-fill[data-state="passed"] { background: var(--roi-success); }
-
-      #roi-helper-mvp-panel .empty-state {
-        padding: 28px 16px;
-        text-align: center;
-        color: var(--roi-muted);
-        background: var(--roi-panel);
-        border: 1px dashed var(--roi-edge);
-        border-radius: 9px;
+      #roi-helper-mvp-panel .empty-state { padding: 28px 16px; text-align: center; color: var(--roi-muted); background: var(--roi-panel); border: 1px dashed var(--roi-edge); border-radius: 9px; }
+      #roi-helper-mvp-panel .mvp-travel { display: grid; gap: 6px; padding: 0 16px; font-size: 12px; }
+      #roi-helper-mvp-panel .mvp-travel:has([role="status"]:not(:empty)) { padding: 8px 16px; background: var(--roi-inset); border-top: 1px solid var(--roi-edge-soft); }
+      #roi-helper-mvp-panel footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 16px; background: var(--roi-panel); border-top: 1px solid var(--roi-edge-soft); }
+      @media (prefers-reduced-motion: reduce) { #roi-helper-mvp-panel button, #roi-helper-mvp-panel article.mvp-card, #roi-helper-mvp-panel .mvp-rotation > summary::before { transition: none; }
       }
-
-      #roi-helper-mvp-panel .mvp-travel {
-        display: grid;
-        gap: 6px;
-        padding: 0 16px;
-        font-size: 12px;
+      @media (max-width: 560px) { #roi-helper-mvp-panel .toolbar { flex-flow: column nowrap; align-items: stretch; padding:7px 8px; gap:6px; }
+      #roi-helper-mvp-panel .filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(72px,1fr)); gap:3px; }
+      #roi-helper-mvp-panel .filter-chip { justify-content:center; padding:4px 1px; gap:3px; }
+      #roi-helper-mvp-panel .search-wrap { flex:none; min-width:0; max-width:none; }
+      #roi-helper-mvp-panel .map-top { flex-wrap: wrap; }
       }
-      #roi-helper-mvp-panel .mvp-travel:has([role="status"]:not(:empty)) {
-        padding: 8px 16px;
-        background: var(--roi-inset);
-        border-top: 1px solid var(--roi-edge-soft);
-      }
-      #roi-helper-mvp-panel footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 9px 16px;
-        background: var(--roi-panel);
-        border-top: 1px solid var(--roi-edge-soft);
-      }
-      @media (prefers-reduced-motion: reduce) {
-        #roi-helper-mvp-panel button, #roi-helper-mvp-panel article.mvp-card, #roi-helper-mvp-panel .mvp-rotation > summary::before { transition: none; }
-      }
-
-      @media (max-width: 560px) {
-        #roi-helper-mvp-panel .toolbar { flex-flow: column nowrap; align-items: stretch; padding:7px 8px; gap:6px; }
-        #roi-helper-mvp-panel .filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(72px,1fr)); gap:3px; }
-        #roi-helper-mvp-panel .filter-chip { justify-content:center; padding:4px 1px; gap:3px; }
-        #roi-helper-mvp-panel .search-wrap { flex:none; min-width:0; max-width:none; }
-        #roi-helper-mvp-panel .map-top { flex-wrap: wrap; }
-      }
-      `);
+    `);
       document.head.append(radarStyle);
     }
 
@@ -10289,46 +9695,11 @@ try {
     document.body.append(panel);
     let route, positionPanel, meta, filterButtons, searchInput, mergeSwitch, results, portraits;
     let travelStatus, travelCancel, travelResults, activeFilter = 'all', searchQuery = '';
-    let mvpAuto={enabled:false,targets:[],fallback:{map:'朱諾 諾可羅德 1樓',mapId:'mag_dun01'},stuckEnabled:false,stuckSeconds:15}, mvpAutoStatusEl=null, mvpAutoListEl=null, mvpAutoBusy=false, mvpAutoLast='', mvpAutoDraftDone='', mvpAutoMovedAt=0;
-    try{ const v=GM_getValue('playpq-aux-mvp-auto',null); if(v&&Array.isArray(v.targets)&&v.fallback?.mapId) mvpAuto={enabled:v.enabled===true,targets:v.targets.filter(t=>t?.boss&&t?.mapId&&t?.map),fallback:v.fallback,stuckEnabled:v.stuckEnabled===true,stuckSeconds:v.stuckSeconds===10?10:15}; }catch{}
-    const saveMvpAuto=()=>{ try{GM_setValue('playpq-aux-mvp-auto',mvpAuto);}catch{} };
-    const setMvpAutoStatus=t=>{ if(mvpAutoStatusEl) mvpAutoStatusEl.textContent=t; };
-    async function renderMvpAutoList(){
-      if(!mvpAutoListEl) return;
-      const summary=mvpAutoListEl.querySelector('summary');
-      summary.textContent='已選首領輪替地圖（'+mvpAuto.targets.length+'）';
-      const body=mvpAutoListEl.querySelector('div'); body.replaceChildren();
-      if(!mvpAuto.targets.length){ body.append(node('small','尚未勾選首領')); return; }
-      body.append(node('small','讀取掛機地圖怪物資料…'));
-      let pack;
-      try{ pack=await loadLootPack(); }catch{ body.replaceChildren(node('small','怪物資料載入失敗')); return; }
-      if(!mvpAutoListEl.isConnected) return;
-      body.replaceChildren();
-      const zh={neutral:'無',water:'水',earth:'地',fire:'火',wind:'風',poison:'毒',holy:'聖',dark:'暗',ghost:'念',undead:'不死',formless:'無形',demon:'惡魔',animal:'動物',plant:'植物',insect:'昆蟲',fish:'魚貝',angel:'天使',dragon:'龍族',human:'人形',brute:'動物','demi-human':'人形',demihuman:'人形',small:'小型',medium:'中型',large:'大型'};
-      const tr=v=>zh[String(v||'').toLowerCase()]||v||'-';
-      for(const t of mvpAuto.targets){
-        body.append(node('div',t.boss+' · '+t.map));
-        const map=pack.maps.get(t.mapId);
-        if(!map){ body.append(node('small','找不到地圖資料')); continue; }
-        const table=document.createElement('table');
-        table.style.cssText='width:100%;border-collapse:collapse;font-size:11px;white-space:nowrap';
-        const head=document.createElement('tr');
-        for(const h of ['怪物','Lv','HP','屬性','種族','體型','行為','數量']){ const th=node('th',h); th.style.cssText='text-align:left;padding:2px 4px;border-bottom:1px solid var(--roi-edge,#b4c0da)'; head.append(th); }
-        table.append(head);
-        const spawns=[...(map.spawns||[]).map(x=>({...x})),...(map.timed||[]).map(x=>({...x,timed:true}))];
-        for(const spawn of spawns){
-          const mon=pack.monsters.get(spawn.monsterId); if(!mon) continue;
-          const element=mon.element?.type||mon.element||mon.elementType||mon.attribute;
-          const elementLv=mon.element?.level||mon.elementLevel||mon.attributeLevel||'';
-          const aggressive=mon.aggressive??mon.isAggressive??mon.hostile??mon.behavior;
-          const trEl=document.createElement('tr');
-          const values=[mon.name,mon.lv??mon.level??'-',Number(mon.hp||0).toLocaleString(),tr(element)+elementLv,tr(mon.race),tr(mon.size),aggressive===true||aggressive==='aggressive'||aggressive==='主動'?'主動':'被動',spawn.count+(spawn.timed?'（定時）':'')];
-          for(const v of values){ const td=node('td',String(v)); td.style.cssText='padding:2px 4px;border-bottom:1px solid var(--roi-edge-soft,#d5dcea)'; trEl.append(td); }
-          table.append(trEl);
-        }
-        const wrap=node('div'); wrap.style.cssText='overflow:auto;margin:4px 0 8px'; wrap.append(table); body.append(wrap);
-      }
-    }
+    let stuckCfg={enabled:false,seconds:15}, stuckStatusEl=null;
+    { const v=gmGet('playpq-aux-stuck',null)??gmGet('playpq-aux-mvp-auto',null);
+      if(v) stuckCfg={enabled:(v.enabled??v.stuckEnabled)===true,seconds:(v.seconds??v.stuckSeconds)===10?10:15}; }
+    const saveStuckCfg=()=>gmSet('playpq-aux-stuck',stuckCfg);
+    const setStuckStatus=t=>{ if(stuckStatusEl) stuckStatusEl.textContent=t; };
     let refreshTimer;
     function closeRadar(returnFocus = false) {
       if (!isRadarOpen()) return;
@@ -10455,34 +9826,15 @@ try {
       travel.append(travelStatus, travelResults, travelCancel);
       const autoSection=node('section',null,'mvp-auto');
       autoSection.style.cssText='display:grid;gap:6px;padding:8px;border:1px solid var(--roi-edge,#b4c0da);border-radius:8px;margin:6px 0';
-      const autoEnable=document.createElement('input'); autoEnable.type='checkbox'; autoEnable.checked=mvpAuto.enabled;
-      const autoLabel=document.createElement('label'); autoLabel.append(autoEnable,' 首領自動輪替（每30秒檢查首領狀態）');
-      const fallbackSelect=document.createElement('select'); fallbackSelect.setAttribute('aria-label','首領全死亡時待機地圖');
-      const fallbackMaps=new Map([['mag_dun01','朱諾 諾可羅德 1樓']]);
-      for(const maps of Object.values(schedules)) for(const [map,id] of maps) fallbackMaps.set(id,map);
-      for(const [id,map] of fallbackMaps) fallbackSelect.append(new Option('待機：'+map,id));
-      fallbackSelect.value=mvpAuto.fallback.mapId;
-      loadLootPack().then(pack=>{
-        for(const map of pack.maps.values()) if(map?.id&&map?.name) fallbackMaps.set(map.id,map.name);
-        fallbackSelect.replaceChildren(...[...fallbackMaps].sort((a,b)=>a[1].localeCompare(b[1],'zh-Hant')).map(([id,map])=>new Option('待機：'+map,id)));
-        fallbackSelect.value=mvpAuto.fallback.mapId;
-      }).catch(()=>setMvpAutoStatus('待機地圖清單載入失敗，目前只顯示首領地圖'));
-      mvpAutoStatusEl=node('small',mvpAuto.enabled?'已開啟，依下方勾選首領判斷':'未開啟；在首領地圖旁勾選要輪替的首領');
-      autoEnable.onchange=()=>{ mvpAuto.enabled=autoEnable.checked; mvpAutoLast=''; saveMvpAuto(); setMvpAutoStatus(mvpAuto.enabled?'已開啟，30秒內檢查首領狀態':'已關閉'); if(mvpAuto.enabled) setTimeout(mvpAutoTick,500); };
-      fallbackSelect.onchange=()=>{ mvpAuto.fallback={mapId:fallbackSelect.value,map:fallbackMaps.get(fallbackSelect.value)||fallbackSelect.value}; mvpAutoLast=''; saveMvpAuto(); };
-      const fallbackGo=node('button','▶ 全隊移到待機地圖'); fallbackGo.type='button';
-      fallbackGo.onclick=()=>{ ensureRadar(); void chooseMap(mvpAuto.fallback.map,mvpAuto.fallback.mapId); };
-      mvpAutoListEl=document.createElement('details');
-      mvpAutoListEl.append(node('summary'),node('div'));
-      const stuckCheck=document.createElement('input'); stuckCheck.type='checkbox'; stuckCheck.checked=mvpAuto.stuckEnabled;
+      const stuckCheck=document.createElement('input'); stuckCheck.type='checkbox'; stuckCheck.checked=stuckCfg.enabled;
       const stuckLabel=document.createElement('label'); stuckLabel.append(stuckCheck,' 隊員卡住救援：整隊移動時其他人已停止、他還沒停超過 ');
       const stuckSelect=document.createElement('select');
-      stuckSelect.append(new Option('10秒','10'),new Option('15秒','15')); stuckSelect.value=String(mvpAuto.stuckSeconds);
+      stuckSelect.append(new Option('10秒','10'),new Option('15秒','15')); stuckSelect.value=String(stuckCfg.seconds);
       stuckLabel.append(stuckSelect,' 就切過去按回儲存點');
-      stuckCheck.onchange=()=>{ mvpAuto.stuckEnabled=stuckCheck.checked; saveMvpAuto(); setMvpAutoStatus(stuckCheck.checked?'卡住救援已開啟':'卡住救援已關閉'); };
-      stuckSelect.onchange=()=>{ mvpAuto.stuckSeconds=Number(stuckSelect.value); saveMvpAuto(); };
-      autoSection.append(autoLabel,fallbackSelect,fallbackGo,stuckLabel,mvpAutoListEl,mvpAutoStatusEl);
-      renderMvpAutoList();
+      stuckStatusEl=node('small',stuckCfg.enabled?'卡住救援已開啟':'卡住救援未開啟');
+      stuckCheck.onchange=()=>{ stuckCfg.enabled=stuckCheck.checked; saveStuckCfg(); setStuckStatus(stuckCheck.checked?'卡住救援已開啟':'卡住救援已關閉'); };
+      stuckSelect.onchange=()=>{ stuckCfg.seconds=Number(stuckSelect.value); saveStuckCfg(); };
+      autoSection.append(stuckLabel,stuckStatusEl);
       panel.append(header, toolbar, autoSection, results, travel, footer);
       refresh.onclick = () => { void refreshServerRecords(true); render(); };
       positionPanel = draggable(panel, header);
@@ -10569,6 +9921,10 @@ try {
       return /^詛咒蠅王?(?:\s*[/／]\s*詛咒蠅王?)?$/.test(trimmed) ? '詛咒蠅王' : trimmed;
     }
 
+    function recordLive(live, profile, key, at) {
+      live.set(key, Math.max(live.get(key) || 0, at));
+      if (profile) remember(profile, key, at);
+    }
     function remember(profile, name, at) {
       const key = prefixFor(profile) + name;
       const previous = memory.get(key) || 0;
@@ -10679,8 +10035,7 @@ try {
         if (typeof name !== 'string' || !name || !at) return;
         const boss = mvpBossName(name);
         if (!boss) return;
-        live.set(boss, Math.max(live.get(boss) || 0, at));
-        if (profile) remember(profile, boss, at);
+        recordLive(live, profile, boss, at);
       }
       if (list) {
         const now = Date.now();
@@ -10720,14 +10075,12 @@ try {
           if (entry.noMvp) continue;
           const boss = mvpBossName(entry.name), at = timestamp(entry.at);
           if (!boss || !at) continue;
-          live.set(boss, Math.max(live.get(boss) || 0, at));
-          remember(profile, boss, at);
+          recordLive(live, profile, boss, at);
           const id = entry.mapId ?? authoritative.mapId;
           if (schedules[boss]?.some(map => map[1] === id) &&
               (entry.mapId || !ambiguousMapTime(profile, boss, id, at))) {
             const key = mapKey(boss, id);
-            live.set(key, Math.max(live.get(key) || 0, at));
-            remember(profile, key, at);
+            recordLive(live, profile, key, at);
           }
         }
       }
@@ -10747,7 +10100,13 @@ try {
         Math.floor(kills.get(mapKey(boss, map[1])) / 60000) === Math.floor(at / 60000));
     }
     function mapTime(kills, boss, id) {
-      return kills.get(mapKey(boss, id)) ?? (schedules[boss]?.length === 1 ? kills.get(boss) : undefined);
+      const exact = kills.get(mapKey(boss, id));
+      if (exact != null) return exact;
+      // 沒有註明地圖的舊紀錄算在一般地圖；若其實是公會地下密穴那次擊殺，就不套用。
+      const maps = schedules[boss] || [], at = kills.get(boss);
+      if (id.startsWith('gld_dun') || maps.filter(map => !map[1].startsWith('gld_dun')).length !== 1) return undefined;
+      const guildKill = maps.some(map => map[1].startsWith('gld_dun') && kills.get(mapKey(boss, map[1])) >= at - 60000);
+      return guildKill ? undefined : at;
     }
     function recordMapSnapshot(profile, snap, live) {
       if (!profile || snap?.character?.name?.trim() !== profile || !Array.isArray(snap.mvpLastKill)) return;
@@ -10758,8 +10117,7 @@ try {
         if (!at || !id || !schedules[boss]?.some(map => map[1] === id)) continue;
         if (!entry.mapId && ambiguousMapTime(profile, boss, id, at)) continue;
         const key = mapKey(boss, id);
-        live.set(key, Math.max(at, live.get(key) || 0));
-        remember(profile, key, at);
+        recordLive(live, profile, key, at);
       }
     }
     function bossTiming(name, maps, kills, now) {
@@ -11036,12 +10394,7 @@ try {
             const intervalText = base == null
               ? '間隔未知'
               : `${Math.round(base / 60000)}${variance ? '～' + Math.round((base + variance) / 60000) : ''} 分`;
-            const autoCheck=document.createElement('input'); autoCheck.type='checkbox';
-            autoCheck.checked=mvpAuto.targets.some(t=>t.boss===name&&t.mapId===id);
-            autoCheck.title='加入首領自動輪替';
-            autoCheck.onchange=()=>{ mvpAuto.targets=mvpAuto.targets.filter(t=>!(t.boss===name&&t.mapId===id)); if(autoCheck.checked) mvpAuto.targets.push({boss:name,map,mapId:id}); mvpAutoLast=''; saveMvpAuto(); renderMvpAutoList(); setMvpAutoStatus('已選 '+mvpAuto.targets.length+' 隻首領'); };
-            const autoLabel=document.createElement('label'); autoLabel.title='加入首領自動輪替'; autoLabel.append(autoCheck,'輪替');
-            top.append(place, route.mapButton(id), autoLabel, node('span', intervalText, 'interval-tag'));
+            top.append(place, route.mapButton(id), node('span', intervalText, 'interval-tag'));
             row.append(top);
 
             if (focusedBoss === name && focusedMap === place.title) {
@@ -11066,7 +10419,7 @@ try {
               const track = node('div', null, 'progress-track');
               const fill = node('div', null, 'progress-fill');
               fill.dataset.state = mapState;
-              const ratio = end > at ? Math.max(0, Math.min(1, (now - at) / (end - at))) : 1;
+              const ratio = end > at ? clamp((now - at) / (end - at), 0, 1) : 1;
               fill.style.width = Math.round(ratio * 100) + '%';
               track.append(fill);
               row.append(track);
@@ -11093,8 +10446,8 @@ try {
       function place(x,y) {
         const rect = el.getBoundingClientRect();
         Object.assign(el.style, {margin:'0',right:'auto',bottom:'auto',
-          left:Math.max(0, Math.min(x,innerWidth-rect.width))+'px',
-          top:Math.max(0, Math.min(y,innerHeight-rect.height))+'px'});
+          left:clamp(x,0,innerWidth-rect.width)+'px',
+          top:clamp(y,0,innerHeight-rect.height)+'px'});
       }
       function restore() {
         if (el.getClientRects().length && saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) place(saved.x,saved.y);
@@ -11169,113 +10522,63 @@ try {
       if (e.key === 'Escape' && isRadarOpen()) closeRadar(true);
     });
 
-    async function disableNativeRotationDraft(){
-      const actor=positiveId(state.activeCharId); if(!actor) throw Error('等待角色資料');
-      const select=await openRouteSettings(()=>document.hidden);
-      const editor=routeEditor(select,actor);
-      if(editor.original?.enabled){
-        editor.props.update({mapRotation:{...editor.original,enabled:false}});
-        setMvpAutoStatus('已把原生地圖輪替取消勾選並代入草稿，請自行決定是否按套用設定保存');
-      }else setMvpAutoStatus('原生地圖輪替已是取消狀態，草稿未變更');
-    }
-    async function mvpAutoTick(){
-      if(!mvpAuto.enabled||mvpAutoBusy||document.hidden||navigating) return;
-      if(!mvpAuto.targets.length){ setMvpAutoStatus('尚未勾選首領'); return; }
-      const data=captureBackground(); if(!data?.profile){ setMvpAutoStatus('等待角色資料'); return; }
-      const {kills}=displayKills(data.profile||lastProfile,data.live), now=Date.now();
-      let ready=null, next=null;
-      for(const t of mvpAuto.targets){
-        const entry=schedules[t.boss]?.find(m=>m[1]===t.mapId); if(!entry) continue;
-        const info=evaluateBoss(t.boss,mapTime(kills,t.boss,t.mapId),[entry],now);
-        if(info.state==='window'||(info.state==='passed'&&now-info.end<=900000)){ ready={...t,state:info.state}; break; }
-        if(info.state==='upcoming'&&(!next||info.sortTime<next.sortTime)) next={...t,sortTime:info.sortTime};
-      }
-      const dest=ready||mvpAuto.fallback;
-      setMvpAutoStatus(ready?`${ready.boss}${ready.state==='window'?'重生時段中':'已過預估時段'} → ${ready.map}`:`首領均未到重生時段，待機 ${dest.map}${next?'；下一個 '+next.boss+' 約 '+formatDuration(next.sortTime-now)+'後':''}`);
-      if(ready) mvpAutoDraftDone='';
-      const current=String(state.activeMap||'');
-      let own=[];
-      if(positiveId(state.activeCharId)){
-        try{
-          const view=await partyApiJson('/api/characters/'+Number(state.activeCharId)+'/party');
-          own=(view?.party?.members||[]).filter(m=>state.myCharIds.has(Number(m.id)));
-        }catch{}
-      }
-      const allAtDest=own.length>0&&own.every(m=>m.mapId===dest.mapId);
-      const allRunningAtDest=allAtDest&&own.every(m=>m.running);
-      // 待機圖：全員已在同圖就不重移，含有人停止的情況，避免同圖來回送回城。
-      // 首領圖：全員同圖且掛機中才算到位；有人停止時仍走全隊移動重新開始。
-      // 查不到隊伍資料時，只認目前角色地圖，不用上次移動紀錄冒充已到位。
-      const already=own.length?(ready?allRunningAtDest:allAtDest):(current===dest.mapId||current===dest.map);
-      if(already&&ready) return;
-      if(already&&!ready&&mvpAutoDraftDone===dest.mapId) return;
-      if(!already&&mvpAutoMovedAt&&now-mvpAutoMovedAt<300000){ setMvpAutoStatus('剛換圖不久，5分鐘內不重複換圖'); return; }
-      mvpAutoBusy=true; mvpAutoLast=dest.mapId; mvpAutoMovedAt=now;
-      try{
-        ensureRadar();
-        if(!already) await chooseMap(dest.map,dest.mapId);
-        if(!ready&&mvpAutoDraftDone!==dest.mapId){
-          await disableNativeRotationDraft();
-          mvpAutoDraftDone=dest.mapId;
-        }
-      }catch(e){ setMvpAutoStatus('待機處理失敗：'+(e?.message||e)); }
-      finally{ mvpAutoBusy=false; }
-    }
     captureBackground();
     window.setInterval(() => { if (!document.hidden) captureBackground(); }, TIMING.mvpBackground);
-    const stuckTrack=new Map(), stuckCooldown=new Map(); let stuckBusy=false;
+    const stuckTrack=new Map(), stuckCooldown=new Map(); let stuckBusy=false, stuckMove=null;
+    const findVisibleButton=(text)=>[...document.querySelectorAll('button')].filter(visible).find(b=>clean(b.textContent)===text);
     async function rescueStuck(member){
       if(stuckBusy) return; stuckBusy=true;
       try{
-        setMvpAutoStatus(member.name+' 狀態超過 '+mvpAuto.stuckSeconds+' 秒沒變化，切換過去回儲存點');
+        setStuckStatus(member.name+' 狀態超過 '+stuckCfg.seconds+' 秒沒變化，切換過去回儲存點');
         if(Number(state.activeCharId)!==Number(member.id)){
-          const menu=[...document.querySelectorAll('button')].filter(visible).find(b=>clean(b.textContent)==='分身');
+          const menu=findVisibleButton('分身');
           if(menu) menu.click();
           await sleep(500);
-          const row=[...document.querySelectorAll('li,tr,div')].filter(visible).find(el=>el.textContent.includes(member.name)&&[...el.querySelectorAll('button')].some(b=>clean(b.textContent)==='切換'));
+          const row=[...document.querySelectorAll('li,tr,div')].filter(el=>visible(el)&&el.textContent.includes(member.name)&&[...el.querySelectorAll('button')].some(b=>clean(b.textContent)==='切換')).sort((a,b)=>a.textContent.length-b.textContent.length)[0];
           const btn=row&&[...row.querySelectorAll('button')].find(b=>clean(b.textContent)==='切換');
           if(!btn) throw Error('找不到 '+member.name+' 的切換按鈕');
           btn.click();
           for(let i=0;i<20&&Number(state.activeCharId)!==Number(member.id);i++) await sleep(500);
           if(Number(state.activeCharId)!==Number(member.id)) throw Error('切換到 '+member.name+' 逾時');
         }
-        const consoleBtn=[...document.querySelectorAll('button')].filter(visible).find(b=>clean(b.textContent)==='主控台');
+        const consoleBtn=findVisibleButton('主控台');
         if(consoleBtn) consoleBtn.click();
         await sleep(500);
-        const back=[...document.querySelectorAll('button')].filter(visible).find(b=>clean(b.textContent)==='回儲存點');
+        const back=findVisibleButton('回儲存點');
         if(!back) throw Error('找不到回儲存點按鈕');
         back.click();
         await sleep(500);
         const confirm=[...document.querySelectorAll('button')].filter(visible).find(b=>['確定','確認','回儲存點'].includes(clean(b.textContent))&&b!==back);
         if(confirm) confirm.click();
         stuckCooldown.set(Number(member.id),Date.now()+300000);
-        setMvpAutoStatus('已切到 '+member.name+' 並按回儲存點');
-      }catch(e){ setMvpAutoStatus('卡住救援失敗：'+(e?.message||e)); stuckCooldown.set(Number(member.id),Date.now()+60000); }
+        setStuckStatus('已切到 '+member.name+' 並按回儲存點');
+      }catch(e){ setStuckStatus('卡住救援失敗：'+(e?.message||e)); stuckCooldown.set(Number(member.id),Date.now()+60000); }
       finally{ stuckBusy=false; }
     }
+    // 只在整隊移動進行中，且隊員從移動開始就沒停過、隊伍資料也持續沒變化時才救援。
     async function stuckTick(){
-      if(!mvpAuto.stuckEnabled||stuckBusy||!positiveId(state.activeCharId)) return;
+      const move=partyMoveActive;
+      if(move!==stuckMove){ stuckMove=move; stuckTrack.clear(); }
+      if(!move?.running||!stuckCfg.enabled||stuckBusy||!positiveId(state.activeCharId)) return;
       try{
         const view=await partyApiJson('/api/characters/'+Number(state.activeCharId)+'/party');
+        if(partyMoveActive!==move||stuckMove!==move||stuckBusy) return;
         const members=(view?.party?.members||[]).filter(m=>state.myCharIds.has(Number(m.id)));
-        const stopped=members.filter(m=>!m.running).length;
-        const mapCounts=new Map();
-        for(const m of members) mapCounts.set(m.mapId,(mapCounts.get(m.mapId)||0)+1);
-        const majority=[...mapCounts].sort((a,b)=>b[1]-a[1])[0];
-        if(stopped<3&&(!majority||majority[1]<3)) return;
+        const enough=members.filter(m=>!m.running).length>=3;
         const now=Date.now();
         for(const m of members){
-          const leftBehind=majority&&majority[1]>=3&&m.mapId!==majority[0];
-          if(!m.running||(stopped<3&&!leftBehind)) { stuckTrack.delete(Number(m.id)); continue; }
-          const prev=stuckTrack.get(Number(m.id));
-          if(!prev){ stuckTrack.set(Number(m.id),{since:now}); continue; }
-          if(now-prev.since>=mvpAuto.stuckSeconds*1000&&(stuckCooldown.get(Number(m.id))||0)<now){ await rescueStuck(m); break; }
+          const id=Number(m.id), prev=stuckTrack.get(id);
+          // 已停過的隊員之後再開始掛機屬於正常流程，本次移動不再計時。
+          if(!m.running){ stuckTrack.set(id,{stopped:true}); continue; }
+          if(prev?.stopped) continue;
+          const hp=m.hp??m.currentHp??m.hpCurrent, sig=JSON.stringify(m);
+          if(!enough||hp===0){ stuckTrack.delete(id); continue; }
+          if(prev?.sig!==sig){ stuckTrack.set(id,{since:now,sig}); continue; }
+          if(now-prev.since>=stuckCfg.seconds*1000&&(stuckCooldown.get(id)||0)<now){ await rescueStuck(m); break; }
         }
       }catch{}
     }
     window.setInterval(stuckTick,5000);
-    window.setInterval(mvpAutoTick,30000);
-    setTimeout(mvpAutoTick,5000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) captureBackground(); });
     window.addEventListener('pagehide', captureBackground);
     document.addEventListener('click', event => {
@@ -11406,7 +10709,7 @@ try {
     actionRow.append(label, apply, lookup);
     body.append(filterRow, actionRow, status);
     panel.append(summary, body);
-    field.querySelector(':scope > legend').after(panel);
+    legendOf(field).after(panel);
   }
   let equipEngine, equipLoading = false, equipRetryAt = 0, equipBusy = false;
   const equipSelector = '[data-roi-equip]';
@@ -11633,18 +10936,18 @@ try {
 
   function mailSelection(li, batch) {
     const field = li.closest('fieldset');
-    const grid=li.closest('[role="group"][aria-label="倉庫"]');
+    const grid=li.closest(WAREHOUSE_GROUP_SEL);
     let entries;
     if(grid){
       const props=getCommittedProps(grid,p=>p.label==='倉庫' && Array.isArray(p.rows) && isPlainRecord(p.picked));
       if(!props || props.disabled)throw Error('目前無法操作倉庫');
       if (!batch) {
-        const info = li.querySelector('button[aria-label$="的物品資訊"]');
+        const info = li.querySelector(ITEM_INFO_SEL);
         if (!info || !visible(info) || warehouseFavoriteRow(info)?.sid == null) throw Error('目前無法操作倉庫');
         entries = [{row: li, qty: 1}];
       } else {
         const visibleRows = new Map();
-        for (const info of grid.querySelectorAll('button[aria-label$="的物品資訊"]')) {
+        for (const info of grid.querySelectorAll(ITEM_INFO_SEL)) {
           if (!visible(info)) continue;
           const sid = warehouseFavoriteRow(info)?.sid;
           if (sid == null) continue;
@@ -11672,7 +10975,7 @@ try {
   }
 
   function mailRow(row,qty,knownVisible = false) {
-    const info=row.querySelector('button[aria-label$="的物品資訊"]');
+    const info=row.querySelector(ITEM_INFO_SEL);
     const name=clean(info?.getAttribute('aria-label')?.replace(/的物品資訊$/,''));
     const readIdentity=()=>info ? warehouseFavoriteRow(info) : null;
     const initial=readIdentity();
@@ -11788,10 +11091,10 @@ try {
       pickerLabel.style.cssText='display:grid;gap:4px;font-size:12px;margin-bottom:8px;';
       pickerLabel.append(picker);editor.insertBefore(pickerLabel,list);
       const choices=new Map();
-      const grid=li.closest('[role="group"][aria-label="倉庫"]');
+      const grid=li.closest(WAREHOUSE_GROUP_SEL);
       const field=li.closest('fieldset');
       const candidates=grid
-        ? [...grid.querySelectorAll('button[aria-label$="的物品資訊"]')].map(info=>info.parentElement)
+        ? [...grid.querySelectorAll(ITEM_INFO_SEL)].map(info=>info.parentElement)
         : field.querySelectorAll(':scope > ul > li');
       const stacks=initial.stacks;
       const eligible=(row,item,data)=>item && item.itemId===row.id && data.pack.items.has(row.id) &&
@@ -11946,8 +11249,8 @@ try {
     const target=event.target;
     if(state.itemMenu === false || !(target instanceof Element) || event.shiftKey ||
        target.closest('input:not([type=checkbox]),select,textarea,[contenteditable=true],dialog'))return;
-    const infoSelector='button[aria-label$="的物品資訊"]';
-    const grid=target.closest('[role="group"][aria-label="倉庫"]');
+    const infoSelector=ITEM_INFO_SEL;
+    const grid=target.closest(WAREHOUSE_GROUP_SEL);
     let tile=target;
     while(grid && tile && tile!==grid && !tile.querySelector(infoSelector))tile=tile.parentElement;
     const row=(grid && tile!==grid && tile) || target.closest('[data-rkey],[data-ro-hover-id],li,tr') ||
@@ -11991,7 +11294,7 @@ try {
       menu.append(b);
       itemCount++;
     };
-    const field=row.closest('fieldset'),warehouse=grid || row.matches('li') && /^倉庫(?:\s*[（(]|$)/.test(clean(field?.querySelector(':scope > legend')?.textContent));
+    const field=row.closest('fieldset'),warehouse=grid || row.matches('li') && /^倉庫(?:\s*[（(]|$)/.test(clean(legendOf(field)?.textContent));
     if(state.menuMail !== false && warehouse && id){
       add('寄送「'+(name||'#'+id)+'」給…',()=>showWarehouseMail(row,false));
       const pickedProps=grid ? safeReadMenuFiber(()=>getCommittedProps(grid,p=>p.label==='倉庫' && isPlainRecord(p.picked))) : null;
@@ -12027,8 +11330,8 @@ try {
     event.preventDefault();
     itemContextTrigger = target.closest('button,a,input,select,[tabindex]') || document.activeElement;
     document.body.append(menu);itemContextMenu=menu;
-    menu.style.left=Math.max(0,Math.min(event.clientX,innerWidth-menu.offsetWidth))+'px';
-    menu.style.top=Math.max(0,Math.min(event.clientY,innerHeight-menu.offsetHeight))+'px';
+    menu.style.left=clamp(event.clientX,0,innerWidth-menu.offsetWidth)+'px';
+    menu.style.top=clamp(event.clientY,0,innerHeight-menu.offsetHeight)+'px';
     menu.querySelector('[role="menuitem"]')?.focus({preventScroll:true});
   }, true);
   document.addEventListener('pointerdown',e=>{if(itemContextMenu && !itemContextMenu.contains(e.target))closeItemContextMenu(false);},true);
@@ -12088,12 +11391,13 @@ try {
 // ===== 合併介面：查詢移到原掉寶分頁、掉寶縮進輔助層、視窗可拖曳縮放 =====
 (() => {
   'use strict';
+  const { clamp, gmGet, gmSet } = PQ;
   const SIZE_KEY = 'playpq-aux-window-size';
-  const loadSize = () => { try { const v = GM_getValue(SIZE_KEY, null); return v && v.w > 0 && v.h > 0 ? v : null; } catch { return null; } };
-  const saveSize = v => { try { GM_setValue(SIZE_KEY, v); } catch {} };
+  const loadSize = () => { const v = gmGet(SIZE_KEY, null); return v && v.w > 0 && v.h > 0 ? v : null; };
+  const saveSize = v => gmSet(SIZE_KEY, v);
   const applySize = (card, w, h) => {
-    w = Math.max(300, Math.min(innerWidth - 8, w));
-    h = Math.max(340, Math.min(innerHeight - 8, h));
+    w = clamp(w, 300, innerWidth - 8);
+    h = clamp(h, 340, innerHeight - 8);
     card.style.width = w + 'px';
     card.style.height = h + 'px';
     card.style.setProperty('--pq-pane-h', Math.max(180, h - 118) + 'px');
@@ -12154,6 +11458,9 @@ try {
   };
   const mount = () => {
     try {
+      const pane0 = document.getElementById('pane-pqaux');
+      const auxBody0 = document.getElementById('pq-plus-body');
+      if (pane0 && auxBody0 && auxBody0.parentElement === pane0 && pane0.querySelector('#pq-lot-in-aux') && document.querySelector('[data-t="pqaux"]')) return;
       const card = document.getElementById('ro-hud-card');
       const auxRoot = document.getElementById('pq-plus-root');
       const auxBody = document.getElementById('pq-plus-body');
@@ -12219,6 +11526,8 @@ try {
     } catch (e) { console.warn('輔助合併介面掛載失敗', e); }
   };
   mount();
-  new MutationObserver(mount).observe(document.body, { childList: true });
-  setInterval(mount, 3000);
+  let mountTimer = 0;
+  new MutationObserver(() => { if (mountTimer) return; mountTimer = setTimeout(() => { mountTimer = 0; mount(); }, 300); }).observe(document.body, { childList: true });
+  setInterval(() => { if (!document.hidden) mount(); }, 5000);
 })();
+
