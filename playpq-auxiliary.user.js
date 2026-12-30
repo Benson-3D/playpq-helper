@@ -1,7 +1,7 @@
 ﻿// ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.19.13
+// @version      1.0.19.14
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -104,7 +104,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.19.13</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.19.14</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -143,7 +143,7 @@ try {
     const panel=qs(root,'#pq-plus-panel');
     const title=qs(root,'#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.19.13'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.19.14'; title.style.fontSize=''; }
     qs(root,'#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -188,7 +188,7 @@ try {
   const PRESETS={
     '初心者(商人/盜賊/劍士) STR20/AGI20':[['STR',15],['AGI',15],['STR',20],['AGI',20]],
     '輸出騎士 STR90/AGI80/DEX50/VIT36':[['STR',35],['AGI',35],['DEX',30],['VIT',25],['STR',40],['AGI',40],['DEX',35],['VIT',30],['STR',45],['AGI',45],['DEX',40],['STR',50],['AGI',50],['DEX',45],['VIT',35],['STR',55],['AGI',55],['DEX',50],['STR',60],['AGI',60],['VIT',36],['STR',70],['AGI',70],['STR',80],['AGI',80],['STR',90]],
-    '神射手 DEX99/AGI80/INT40/VIT20':[['DEX',25],['AGI',25],['INT',10],['DEX',35],['AGI',35],['INT',20],['DEX',45],['AGI',45],['INT',30],['DEX',55],['AGI',55],['INT',40],['DEX',65],['AGI',65],['DEX',75],['AGI',75],['DEX',85],['AGI',80],['DEX',95],['DEX',99],['VIT',20]],
+    '神射手 DEX99/AGI99/LUK25':[['DEX',25],['AGI',25],['DEX',35],['AGI',35],['DEX',45],['AGI',45],['DEX',55],['AGI',55],['DEX',65],['AGI',65],['DEX',75],['AGI',75],['DEX',85],['AGI',85],['DEX',95],['AGI',95],['DEX',99],['AGI',99],['LUK',9]],
     'ADL獵人 AGI99/DEX90/LUK25/VIT20':[['AGI',25],['DEX',25],['AGI',35],['DEX',35],['AGI',45],['DEX',45],['AGI',55],['DEX',55],['AGI',65],['DEX',65],['AGI',75],['DEX',75],['AGI',85],['DEX',85],['AGI',95],['DEX',90],['AGI',99],['LUK',25],['VIT',20]],
     'ID法師 INT99/DEX90/VIT36':[['INT',30],['DEX',25],['INT',40],['DEX',35],['INT',50],['DEX',45],['INT',60],['DEX',55],['INT',70],['DEX',65],['INT',80],['DEX',75],['INT',90],['DEX',85],['INT',99],['DEX',90],['VIT',36]],
     '神官 INT90/DEX66/VIT80':[['INT',30],['DEX',25],['INT',45],['DEX',35],['VIT',30],['INT',60],['DEX',45],['INT',75],['VIT',45],['DEX',55],['INT',90],['VIT',60],['DEX',66],['VIT',80]],
@@ -205,7 +205,7 @@ try {
 
   // 轉生定案配點（2026-12-29 Benson定案）：勾選已轉生時直接用這組最終值，不再自動分配多出的52點
   const REBIRTH_PRESETS={
-    '神射手 DEX99/AGI80/INT40/VIT20':[['DEX',25],['AGI',25],['INT',10],['DEX',35],['AGI',35],['INT',20],['DEX',45],['AGI',45],['INT',30],['DEX',55],['AGI',55],['INT',40],['DEX',65],['AGI',65],['DEX',75],['AGI',75],['INT',41],['DEX',85],['AGI',85],['DEX',95],['AGI',88],['DEX',99],['VIT',20]],
+    '神射手 DEX99/AGI99/LUK25':[['DEX',25],['AGI',25],['DEX',35],['AGI',35],['DEX',45],['AGI',45],['DEX',55],['AGI',55],['DEX',65],['AGI',65],['DEX',75],['AGI',75],['DEX',85],['AGI',85],['DEX',95],['AGI',95],['DEX',99],['AGI',99],['LUK',25]],
     '智者 INT90/DEX85/VIT60':[['INT',30],['DEX',25],['INT',45],['DEX',35],['INT',60],['DEX',45],['VIT',30],['INT',75],['DEX',55],['INT',90],['DEX',65],['VIT',45],['DEX',80],['VIT',60],['VIT',72]],
     '神官 INT90/DEX66/VIT80':[['INT',30],['DEX',25],['INT',45],['DEX',35],['VIT',30],['INT',60],['DEX',45],['INT',75],['VIT',45],['DEX',55],['INT',90],['VIT',60],['DEX',72],['VIT',80]],
     '聖殿十字軍(69洗後) VIT90/INT85/STR45/DEX42':[['INT',30],['VIT',25],['DEX',25],['INT',50],['VIT',40],['INT',70],['DEX',35],['VIT',55],['STR',25],['INT',85],['VIT',70],['DEX',42],['STR',45],['VIT',90]],
@@ -8121,7 +8121,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.19.13</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.19.14</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
