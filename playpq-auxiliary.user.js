@@ -1,7 +1,7 @@
 ﻿// ==UserScript==
 // @name         P文字冒險Q 輔助
 // @namespace    local.playpq.assistant-plus
-// @version      1.0.19.12
+// @version      1.0.19.13
 // @description  合併版：總覽/MVP/分身/查詢/輔助（含掉寶）/設定單一面板，視窗可拖曳縮放。含便利助手全部功能（背包精煉、倉庫保護連續開箱、攤位查價、MVP重生提示、隊伍換圖、物品右鍵批量寄送）與輔助功能（一鍵配點、掉落與製作合併查詢、自動篩選賣物、停機提醒）。只裝這一支，舊輔助與便利助手都要停用。
 // @updateURL    https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
 // @downloadURL  https://raw.githubusercontent.com/Benson-3D/playpq-helper/main/playpq-auxiliary.user.js
@@ -104,7 +104,7 @@ try {
       #pq-drop-win{background:var(--roi-surface,#f8fafc);color:var(--roi-text,#1b1b1b);border:1px solid var(--roi-frame,#7d8fbc)}
     </style>
     <div id="pq-plus-panel">
-      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.19.12</b><button id="pq-plus-min" type="button">－</button></div>
+      <div id="pq-plus-head"><b>🧭 P文字冒險Q 輔助 V1.0.19.13</b><button id="pq-plus-min" type="button">－</button></div>
       <div id="pq-plus-body"></div>
     </div>`;
   document.body.appendChild(root);
@@ -143,7 +143,7 @@ try {
     const panel=qs(root,'#pq-plus-panel');
     const title=qs(root,'#pq-plus-head b');
     if(state.minimized){ panel.style.width='44px'; title.textContent='👍🏻'; title.style.fontSize='22px'; }
-    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.19.12'; title.style.fontSize=''; }
+    else{ panel.style.width=''; title.textContent='🧭 P文字冒險Q 輔助 V1.0.19.13'; title.style.fontSize=''; }
     qs(root,'#pq-plus-min').textContent = state.minimized ? '＋' : '－';
   };
   // 拖曳面板
@@ -1562,13 +1562,135 @@ try {
     }
   }
 
+  // 捲到哪做到哪：只處理進入可見範圍（+200px 預載）的列，避免倉庫數百項進頁全掃注入。
+  // sync 傳入目前完整列集合：新增列開始觀察、消失列取消觀察；已可見列在狀態變更時重跑，
+  // 列處理本身有簽章/既有按鈕檢查，不會重複注入。clear 斷開 observer 並釋放參照。
+  function makeLazyRows(process) {
+    let observer = null, rootEl = undefined, ctx = null;
+    const observed = new Set(), intersecting = new Set();
+    const scrollRootOf = (el) => {
+      for (let node = el?.parentElement; node && node !== document.body; node = node.parentElement) {
+        const oy = getComputedStyle(node).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight) return node;
+      }
+      return null;
+    };
+    const ensureObserver = (firstEl) => {
+      const root = firstEl ? scrollRootOf(firstEl) : null;
+      if (observer && root === rootEl) return;
+      observer?.disconnect();
+      rootEl = root;
+      intersecting.clear();
+      observer = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting) { intersecting.add(e.target); process(e.target, ctx); }
+          else intersecting.delete(e.target);
+        }
+      }, { root, rootMargin: '200px' });
+      for (const el of observed) observer.observe(el);
+    };
+    return {
+      sync(elements, nextCtx) {
+        ctx = nextCtx;
+        const next = new Set(elements);
+        if (typeof IntersectionObserver !== 'function') { for (const el of next) process(el, ctx); return; }
+        ensureObserver(next.values().next().value);
+        for (const el of [...observed]) if (!next.has(el)) { observer.unobserve(el); observed.delete(el); intersecting.delete(el); }
+        for (const el of next) if (!observed.has(el)) { observed.add(el); observer.observe(el); }
+        for (const el of intersecting) if (observed.has(el)) process(el, ctx);
+      },
+      clear() { observer?.disconnect(); observer = null; rootEl = undefined; observed.clear(); intersecting.clear(); ctx = null; },
+    };
+  }
+
   const annotatedRowSig = new WeakMap();
   const annotatedBoxSig = new WeakMap();
+
+  function annotateRowImage(img, bagRowMap, changedRows) {
+    const row = img.closest('li, table.xp-table tr');
+    if (!row || row.closest('#ro-helper-hud,#roi-helper-mvp-panel,[data-roi-market-browser]')) return;
+    const itemId = Number(img.getAttribute('src')?.match(/\/(\d+)\.png/)?.[1]);
+    if (!itemId) return;
+
+    const nameEl = row.querySelector('button[aria-label$="的物品資訊"], a') || row.querySelector('td:first-child, span');
+    if (!nameEl) return;
+    const rawTxt = clean(roiPriceText(nameEl));
+    const inStall = isStallContext(row);
+    const bRow = row.tagName === 'TR' && bagRowMap ? bagRowMap.get(row) : null;
+    const stRef = bRow?.st;
+    const preSig = `${itemId}|${rawTxt}|${inStall ? 1 : 0}|${stRef ? `${stRef.refine || 0}:${(stRef.cards || []).filter(Boolean).join(',')}` : ''}`;
+    const cached = annotatedRowSig.get(row);
+    if (!changedRows && cached && cached.sig === preSig && cached.nameEl === nameEl && row.dataset.roHoverId === String(itemId)) return;
+
+    const refM = rawTxt.match(/^\+\s*(\d+)\s+(.+)/);
+    const baseName = (refM ? refM[2] : rawTxt).replace(/\s*\[\d+\].*$/, '').trim();
+    if (baseName && !/^\d+$/.test(baseName)) ITEM_NAME_CACHE.set(itemId, baseName);
+
+    let plus = refM ? Number(refM[1]) : 0;
+    let cards = [];
+    let cardsKnown = false;
+    let extraStats = null;
+    if (stRef) {
+    plus = stRef.refine || plus;
+    cards = (stRef.cards || []).filter(Boolean);
+    cardsKnown = true;
+    extraStats = stRef;
+    }
+    if (!cardsKnown && (inStall || row.tagName === 'LI' || row.tagName === 'TR')) {
+    const { cat } = classifyItem(itemId);
+    if (cat === 'weapon' || cat === 'armor') {
+      const stack = readNearbyItemStack(row, itemId, plus);
+      if (stack) {
+        cards = stack.cards.filter(Boolean);
+        cardsKnown = true;
+        if (!extraStats) extraStats = stack;
+      }
+    }
+    }
+    if (extraStats && (extraStats.atk || extraStats.def || extraStats.matk || extraStats.weaponLevel || extraStats.description)) {
+      recordItemDetail(itemId, {
+        ...(extraStats.atk ? { atk: Number(extraStats.atk) } : {}),
+        ...(extraStats.matk ? { matk: Number(extraStats.matk) } : {}),
+        ...(extraStats.def ? { def: Number(extraStats.def) } : {}),
+        ...(extraStats.weaponLevel ? { wLv: Number(extraStats.weaponLevel) } : {}),
+        ...(extraStats.description ? { desc: clean(extraStats.description) } : {})
+      });
+    }
+
+    const idStr = String(itemId);
+    const plusStr = String(plus);
+    if (row.dataset.roHoverId !== idStr) row.dataset.roHoverId = idStr;
+    if (row.dataset.roHoverRefine !== plusStr) row.dataset.roHoverRefine = plusStr;
+    if (row.dataset.roHoverName !== rawTxt) row.dataset.roHoverName = rawTxt;
+    if (cardsKnown) {
+      const cardsStr = cards.join(',');
+      if (row.dataset.roHoverCards !== cardsStr) row.dataset.roHoverCards = cardsStr;
+    } else if ('roHoverCards' in row.dataset) {
+      delete row.dataset.roHoverCards;
+    }
+
+    if (!cached) row.querySelector('[data-ro-ref-annotated]')?.remove();
+    applyRefineLevelColor(nameEl, inStall ? 0 : plus);
+    annotatedRowSig.set(row, { sig: preSig, nameEl });
+    }
+
+  const annotateWarehouseLazy = makeLazyRows((row) => {
+    const img = row.querySelector('img[src*="/client/item/"]');
+    if (img) annotateRowImage(img, null, null);
+  });
 
   function annotateAllRefinedEquipment(changedRows = null) {
     if (!changedRows) tryLearnFromReactTree(document.querySelector('main, #root, table.xp-table, fieldset'));
 
     const bagRowMap = !changedRows && bagMemo?.val ? new Map(bagMemo.val.rows.map((x) => [x.row, x])) : null;
+    // 倉庫列改捲到哪標註到哪；背包/攤位等其他列維持立即處理。
+    const warehouseRows = changedRows ? [] : [
+      ...[...document.querySelectorAll('fieldset')].filter((f) => /^倉庫(?:\s*[（(]|$)/.test(clean(legendOf(f)?.textContent)))
+        .flatMap((f) => [...(f.querySelector(':scope > ul')?.children ?? [])]),
+      ...document.querySelectorAll(WAREHOUSE_GROUP_SEL + ' li'),
+    ];
+    const warehouseRowSet = new Set(warehouseRows);
+    if (!changedRows) annotateWarehouseLazy.sync(warehouseRows);
     const images = changedRows ? [] : document.querySelectorAll('li img[src*="/client/item/"], table.xp-table tr img[src*="/client/item/"]');
     if (changedRows) for (const row of changedRows) {
       const icons = row.querySelectorAll('img[src*="/client/item/"]');
@@ -1580,71 +1702,8 @@ try {
       }
     }
     for (const img of images) {
-      const row = img.closest('li, table.xp-table tr');
-      if (!row || row.closest('#ro-helper-hud,#roi-helper-mvp-panel,[data-roi-market-browser]')) continue;
-      const itemId = Number(img.getAttribute('src')?.match(/\/(\d+)\.png/)?.[1]);
-      if (!itemId) continue;
-
-      const nameEl = row.querySelector('button[aria-label$="的物品資訊"], a') || row.querySelector('td:first-child, span');
-      if (!nameEl) continue;
-      const rawTxt = clean(roiPriceText(nameEl));
-      const inStall = isStallContext(row);
-      const bRow = row.tagName === 'TR' && bagRowMap ? bagRowMap.get(row) : null;
-      const stRef = bRow?.st;
-      const preSig = `${itemId}|${rawTxt}|${inStall ? 1 : 0}|${stRef ? `${stRef.refine || 0}:${(stRef.cards || []).filter(Boolean).join(',')}` : ''}`;
-      const cached = annotatedRowSig.get(row);
-      if (!changedRows && cached && cached.sig === preSig && cached.nameEl === nameEl && row.dataset.roHoverId === String(itemId)) continue;
-
-      const refM = rawTxt.match(/^\+\s*(\d+)\s+(.+)/);
-      const baseName = (refM ? refM[2] : rawTxt).replace(/\s*\[\d+\].*$/, '').trim();
-      if (baseName && !/^\d+$/.test(baseName)) ITEM_NAME_CACHE.set(itemId, baseName);
-
-      let plus = refM ? Number(refM[1]) : 0;
-      let cards = [];
-      let cardsKnown = false;
-      let extraStats = null;
-      if (stRef) {
-        plus = stRef.refine || plus;
-        cards = (stRef.cards || []).filter(Boolean);
-        cardsKnown = true;
-        extraStats = stRef;
-      }
-      if (!cardsKnown && (inStall || row.tagName === 'LI' || row.tagName === 'TR')) {
-        const { cat } = classifyItem(itemId);
-        if (cat === 'weapon' || cat === 'armor') {
-          const stack = readNearbyItemStack(row, itemId, plus);
-          if (stack) {
-            cards = stack.cards.filter(Boolean);
-            cardsKnown = true;
-            if (!extraStats) extraStats = stack;
-          }
-        }
-      }
-      if (extraStats && (extraStats.atk || extraStats.def || extraStats.matk || extraStats.weaponLevel || extraStats.description)) {
-        recordItemDetail(itemId, {
-          ...(extraStats.atk ? { atk: Number(extraStats.atk) } : {}),
-          ...(extraStats.matk ? { matk: Number(extraStats.matk) } : {}),
-          ...(extraStats.def ? { def: Number(extraStats.def) } : {}),
-          ...(extraStats.weaponLevel ? { wLv: Number(extraStats.weaponLevel) } : {}),
-          ...(extraStats.description ? { desc: clean(extraStats.description) } : {})
-        });
-      }
-
-      const idStr = String(itemId);
-      const plusStr = String(plus);
-      if (row.dataset.roHoverId !== idStr) row.dataset.roHoverId = idStr;
-      if (row.dataset.roHoverRefine !== plusStr) row.dataset.roHoverRefine = plusStr;
-      if (row.dataset.roHoverName !== rawTxt) row.dataset.roHoverName = rawTxt;
-      if (cardsKnown) {
-        const cardsStr = cards.join(',');
-        if (row.dataset.roHoverCards !== cardsStr) row.dataset.roHoverCards = cardsStr;
-      } else if ('roHoverCards' in row.dataset) {
-        delete row.dataset.roHoverCards;
-      }
-
-      if (!cached) row.querySelector('[data-ro-ref-annotated]')?.remove();
-      applyRefineLevelColor(nameEl, inStall ? 0 : plus);
-      annotatedRowSig.set(row, { sig: preSig, nameEl });
+      if (warehouseRowSet.has(img.closest('li'))) continue;
+      annotateRowImage(img, bagRowMap, changedRows);
     }
 
     const boxes = changedRows
@@ -2837,6 +2896,24 @@ try {
   }
   let whSearchBusy = false;
   const warehouseRowSignatures = new WeakMap();
+  const warehouseLazyByList = new Map();
+  const favoriteLazyByList = new Map();
+  function lazyForList(map, list, process) {
+    let lazy = map.get(list);
+    if (!lazy) { lazy = makeLazyRows(process); map.set(list, lazy); }
+    return lazy;
+  }
+  function pruneLazyLists(map) {
+    for (const [list, lazy] of map) if (!list.isConnected) { lazy.clear(); map.delete(list); }
+  }
+  // 離開倉庫頁時斷開所有列 observer，不累積已卸載列的參照。
+  function clearWarehouseLazyRows() {
+    annotateWarehouseLazy.clear();
+    for (const map of [warehouseLazyByList, favoriteLazyByList]) {
+      for (const lazy of map.values()) lazy.clear();
+      map.clear();
+    }
+  }
   function showWarehouseGuardNotice(field) {
     const key = 'roi-hide-warehouse-guard-notice-361';
     if (field.querySelector('[data-ro-guard-notice]') || GM_getValue(key, false) === true) return;
@@ -2861,8 +2938,102 @@ try {
     legendOf(field).after(notice);
   }
 
-  function refreshWarehouse(rescanCustom = false, changedRows = null) {
-    // 只有路由提供已驗證的變動列；手動、跨頁同步與交易前一律重新核對整份清單。
+  function processWarehouseRow(f, li, rescanCustom, usesNativeGuard) {
+    // 只索引 DOM 參照；React 可重用同一列，身分、勾選與保護原因每次重讀。
+    const cached = warehouseRowSignatures.get(li);
+    const control = (node, selector) => node && li.contains(node) && node.matches(selector) ? node : li.querySelector(selector);
+    const cb = control(cached?.cb, 'input[type="checkbox"]');
+    const nameBtn = control(cached?.nameBtn, ITEM_INFO_SEL);
+    if (!cb || !nameBtn) return;
+    const id = warehouseItemId(li);
+    if (!id) return;
+    const name = clean(nameBtn.textContent), txt = clean(li.textContent);
+    if (rescanCustom && !String(state.whAutoLocks[id] || '').startsWith('已載入攤位普通同規格掛牌') && state.whMarks[id] !== 'lock') setWarehouseEntry('autoLocks', id, null);
+    if (instanceLockReasons.has(state.whAutoLocks[id])) { setWarehouseEntry('autoLocks', id, null); }
+    const reason = getLockReason(id, name, txt, li, usesNativeGuard);
+    if (reason && !reason.startsWith('遊戲保護：') && reason !== '舊版自選保護' && !instanceLockReasons.has(reason) && !state.whMarks[id] && !state.whAutoLocks[id]) { setWarehouseEntry('autoLocks', id, reason); }
+    const saleChecked = reason && cb.checked && clean(cb.getAttribute('aria-label')).startsWith('賣掉 ');
+    const signature = text => JSON.stringify([id, name, text, reason]);
+    let search = control(cached?.search, '[data-roi-wh-pin-search]');
+    let lBtn = control(cached?.lock, '[data-ro-lock]');
+    if (!saleChecked && cached?.signature === signature(txt) &&
+        (li.dataset.roiWhLocked !== undefined) === Boolean(reason) &&
+        search === cached.search && lBtn === cached.lock && cb === cached.cb && nameBtn === cached.nameBtn &&
+        lBtn.dataset.roiWhBadge === (reason ? 'lock' : 'unlock')) return;
+    if (!search) {
+      search = document.createElement('button');
+      search.type = 'button';
+      search.textContent = '🔍';
+      search.title = '跨城查價';
+      search.dataset.roiWhPinSearch = '';
+      search.onclick = async event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (whSearchBusy) return;
+        const epoch = typeof refineIdentityEpoch === 'number' ? refineIdentityEpoch : 0;
+        const stale = () => document.hidden || (typeof refineIdentityEpoch === 'number' && refineIdentityEpoch !== epoch);
+        whSearchBusy = true;
+        try {
+          const baseName = clean(li.querySelector(ITEM_INFO_SEL)?.textContent);
+          if (!baseName) return;
+          if (!findTownSearchUI(true)) {
+            const tab = [...document.querySelectorAll('nav[aria-label="主選單"] button')].find(b => clean(b.textContent) === '攤位');
+            if (!tab || tab.disabled) return;
+            tab.click();
+            if (typeof waitForUi === 'function') {
+              await waitForUi(() => findTownSearchUI(true), { timeout: 1500, shouldAbort: stale });
+            } else {
+              for (let i = 0; i < 30 && !findTownSearchUI(true) && !stale(); i++) await sleep(50);
+            }
+          }
+          if (!stale() && findTownSearchUI(true)) {
+            syncMktMount();
+            await triggerNativeTownSearch(baseName, true);
+          }
+        } finally { whSearchBusy = false; }
+      };
+      cb.after(search);
+  }
+      ITEM_NAME_CACHE.set(Number(id), name.replace(/^\+\d+\s*/, ''));
+      const locked = Boolean(reason);
+      if (saleChecked) cb.click();
+      li.toggleAttribute('data-roi-wh-locked', locked);
+
+      if (!lBtn) {
+        lBtn = document.createElement('button');
+        lBtn.type = 'button'; lBtn.dataset.roLock = id;
+        lBtn.onclick = (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const id = warehouseItemId(li);
+          if (!id) return;
+          const current = getLockReason(id, clean(li.querySelector(ITEM_INFO_SEL)?.textContent), clean(li.textContent), li, hasWarehouseGuard(f));
+          if (current.startsWith('遊戲保護：')) { refreshWarehouse(); return; }
+          if (current === '舊版自選保護') {
+            if (removeLegacyWarehousePin(id)) {
+              const status = f.querySelector('[data-ro-wh-status]');
+              if (status) status.textContent = '已移除此物品的舊版自選，並重新核對保護規則。';
+            }
+            return;
+          }
+          const nowLocked = Boolean(current);
+          setWarehouseEntry('marks', id, nowLocked ? (isStarProtected(id) ? null : 'neutral') : 'lock');
+          if (nowLocked) setWarehouseEntry('autoLocks', id, null);
+          refreshWarehouse();
+        };
+        li.insertBefore(lBtn, cb.nextSibling);
+      }
+      lBtn.dataset.roLock = id;
+      lBtn.dataset.roiWhBadge = locked ? 'lock' : 'unlock';
+      const lbl = reason === '舊版自選保護' ? '🔒 舊版自選' : locked ? '🔒 已鎖' : '🔓';
+      if (lBtn.textContent !== lbl) lBtn.textContent = lbl;
+      lBtn.disabled = reason.startsWith('遊戲保護：');
+      lBtn.title = lBtn.disabled ? reason + '（請使用遊戲保護設定）' : locked ? `${name} (#${id})｜${reason}\n${reason === '舊版自選保護' ? '點擊移除此物品的舊版自選' : '點擊解鎖'}` : `點擊鎖定 ${name}`;
+      warehouseRowSignatures.set(li, { signature: signature(clean(li.textContent)), cb, nameBtn, lock: lBtn, search });
+      }
+
+  function refreshWarehouse(rescanCustom = false, changedRows = null, forceFull = false) {
+    pruneLazyLists(warehouseLazyByList);
+    // 只有路由提供已驗證的變動列；一般刷新只處理可見列（捲到哪做到哪），交易前安全關卡 forceFull 全掃。
     const candidates = changedRows ? new Set([...changedRows].map(li => li.closest('fieldset'))) : document.querySelectorAll('fieldset');
     const fields = [...candidates].filter((f) => {
       if (!f?.isConnected) return false;
@@ -2872,6 +3043,8 @@ try {
     for (const f of fields) {
       showWarehouseGuardNotice(f);
       if (!state.whProtect) {
+        const offList = f.querySelector(':scope > ul');
+        if (offList && warehouseLazyByList.has(offList)) { warehouseLazyByList.get(offList).clear(); warehouseLazyByList.delete(offList); }
         f.querySelectorAll('[data-ro-wh-bar],[data-ro-lock],[data-roi-wh-pin-search]').forEach(el => el.remove());
         f.querySelectorAll('[data-roi-wh-locked]').forEach(el => el.removeAttribute('data-roi-wh-locked'));
         continue;
@@ -2954,98 +3127,15 @@ try {
 
       const list = f.querySelector(':scope > ul');
       if (!list) continue;
-      for (const li of changedRows || list.children) {
-        if (changedRows && li.parentElement !== list) continue;
-        // 只索引 DOM 參照；React 可重用同一列，身分、勾選與保護原因每次重讀。
-        const cached = warehouseRowSignatures.get(li);
-        const control = (node, selector) => node && li.contains(node) && node.matches(selector) ? node : li.querySelector(selector);
-        const cb = control(cached?.cb, 'input[type="checkbox"]');
-        const nameBtn = control(cached?.nameBtn, ITEM_INFO_SEL);
-        if (!cb || !nameBtn) continue;
-        const id = warehouseItemId(li);
-        if (!id) continue;
-        const name = clean(nameBtn.textContent), txt = clean(li.textContent);
-        if (rescanCustom && !String(state.whAutoLocks[id] || '').startsWith('已載入攤位普通同規格掛牌') && state.whMarks[id] !== 'lock') setWarehouseEntry('autoLocks', id, null);
-        if (instanceLockReasons.has(state.whAutoLocks[id])) { setWarehouseEntry('autoLocks', id, null); }
-        const reason = getLockReason(id, name, txt, li, usesNativeGuard);
-        if (reason && !reason.startsWith('遊戲保護：') && reason !== '舊版自選保護' && !instanceLockReasons.has(reason) && !state.whMarks[id] && !state.whAutoLocks[id]) { setWarehouseEntry('autoLocks', id, reason); }
-        const saleChecked = reason && cb.checked && clean(cb.getAttribute('aria-label')).startsWith('賣掉 ');
-        const signature = text => JSON.stringify([id, name, text, reason]);
-        let search = control(cached?.search, '[data-roi-wh-pin-search]');
-        let lBtn = control(cached?.lock, '[data-ro-lock]');
-        if (!saleChecked && cached?.signature === signature(txt) &&
-            (li.dataset.roiWhLocked !== undefined) === Boolean(reason) &&
-            search === cached.search && lBtn === cached.lock && cb === cached.cb && nameBtn === cached.nameBtn &&
-            lBtn.dataset.roiWhBadge === (reason ? 'lock' : 'unlock')) continue;
-        if (!search) {
-          search = document.createElement('button');
-          search.type = 'button';
-          search.textContent = '🔍';
-          search.title = '跨城查價';
-          search.dataset.roiWhPinSearch = '';
-          search.onclick = async event => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (whSearchBusy) return;
-            const epoch = typeof refineIdentityEpoch === 'number' ? refineIdentityEpoch : 0;
-            const stale = () => document.hidden || (typeof refineIdentityEpoch === 'number' && refineIdentityEpoch !== epoch);
-            whSearchBusy = true;
-            try {
-              const baseName = clean(li.querySelector(ITEM_INFO_SEL)?.textContent);
-              if (!baseName) return;
-              if (!findTownSearchUI(true)) {
-                const tab = [...document.querySelectorAll('nav[aria-label="主選單"] button')].find(b => clean(b.textContent) === '攤位');
-                if (!tab || tab.disabled) return;
-                tab.click();
-                if (typeof waitForUi === 'function') {
-                  await waitForUi(() => findTownSearchUI(true), { timeout: 1500, shouldAbort: stale });
-                } else {
-                  for (let i = 0; i < 30 && !findTownSearchUI(true) && !stale(); i++) await sleep(50);
-                }
-              }
-              if (!stale() && findTownSearchUI(true)) {
-                syncMktMount();
-                await triggerNativeTownSearch(baseName, true);
-              }
-            } finally { whSearchBusy = false; }
-          };
-          cb.after(search);
-        }
-        ITEM_NAME_CACHE.set(Number(id), name.replace(/^\+\d+\s*/, ''));
-        const locked = Boolean(reason);
-        if (saleChecked) cb.click();
-        li.toggleAttribute('data-roi-wh-locked', locked);
-
-        if (!lBtn) {
-          lBtn = document.createElement('button');
-          lBtn.type = 'button'; lBtn.dataset.roLock = id;
-          lBtn.onclick = (e) => {
-            e.preventDefault(); e.stopPropagation();
-            const id = warehouseItemId(li);
-            if (!id) return;
-            const current = getLockReason(id, clean(li.querySelector(ITEM_INFO_SEL)?.textContent), clean(li.textContent), li, hasWarehouseGuard(f));
-            if (current.startsWith('遊戲保護：')) { refreshWarehouse(); return; }
-            if (current === '舊版自選保護') {
-              if (removeLegacyWarehousePin(id)) {
-                const status = f.querySelector('[data-ro-wh-status]');
-                if (status) status.textContent = '已移除此物品的舊版自選，並重新核對保護規則。';
-              }
-              return;
-            }
-            const nowLocked = Boolean(current);
-            setWarehouseEntry('marks', id, nowLocked ? (isStarProtected(id) ? null : 'neutral') : 'lock');
-            if (nowLocked) setWarehouseEntry('autoLocks', id, null);
-            refreshWarehouse();
-          };
-          li.insertBefore(lBtn, cb.nextSibling);
-        }
-        lBtn.dataset.roLock = id;
-        lBtn.dataset.roiWhBadge = locked ? 'lock' : 'unlock';
-        const lbl = reason === '舊版自選保護' ? '🔒 舊版自選' : locked ? '🔒 已鎖' : '🔓';
-        if (lBtn.textContent !== lbl) lBtn.textContent = lbl;
-        lBtn.disabled = reason.startsWith('遊戲保護：');
-        lBtn.title = lBtn.disabled ? reason + '（請使用遊戲保護設定）' : locked ? `${name} (#${id})｜${reason}\n${reason === '舊版自選保護' ? '點擊移除此物品的舊版自選' : '點擊解鎖'}` : `點擊鎖定 ${name}`;
-        warehouseRowSignatures.set(li, { signature: signature(clean(li.textContent)), cb, nameBtn, lock: lBtn, search });
+      if (changedRows) {
+        for (const li of changedRows) if (li.parentElement === list) processWarehouseRow(f, li, rescanCustom, usesNativeGuard);
+      } else if (forceFull) {
+        // 賣出/勾選可賣等安全關卡按下時才全掃，確保鎖定項先被取消勾選。
+        for (const li of list.children) processWarehouseRow(f, li, rescanCustom, usesNativeGuard);
+      } else {
+        lazyForList(warehouseLazyByList, list, (li, ctx) => {
+          if (li.isConnected) processWarehouseRow(ctx.f, li, ctx.rescanCustom, ctx.usesNativeGuard);
+        }).sync(list.children, { f, rescanCustom, usesNativeGuard });
       }
     }
   }
@@ -3076,12 +3166,12 @@ try {
     if (btn) {
       const cap = clean(btn.textContent);
       if (/^勾選這頁可以賣的/.test(cap)) {
-        refreshWarehouse();
-        requestAnimationFrame(() => requestAnimationFrame(() => refreshWarehouse()));
+        refreshWarehouse(false, null, true);
+        requestAnimationFrame(() => requestAnimationFrame(() => refreshWarehouse(false, null, true)));
         return;
       }
       if (/^直接賣掉\s*\d+\s*項/.test(cap) && state.whProtect) {
-        refreshWarehouse();
+        refreshWarehouse(false, null, true);
         if (!/^倉庫(?:\s*[（(]|$)/.test(clean(legendOf(f)?.textContent))) return;
         try { readSaleItems(f); }
         catch (err) {
@@ -3695,8 +3785,52 @@ try {
   const favoriteRowCache = new WeakMap();
   const favoriteBtnSig = new WeakMap();
 
+  function processFavoriteInfo(info, ctx) {
+  const { filter, view, modern, fav } = ctx;
+    const label = info.getAttribute('aria-label') || '';
+    const fiber = getReactFiber(info);
+    const cached = favoriteRowCache.get(info);
+    let row;
+    if (cached && cached.fiber === fiber && cached.label === label && cached.stored === view.stored) {
+    row = cached.row;
+    } else {
+    row = warehouseFavoriteRow(info);
+    favoriteRowCache.set(info, { fiber, label, stored: view.stored, row });
+  }
+    if (!row?.id) return;
+    let button = info.nextElementSibling;
+    if (!button?.hasAttribute('data-roi-quick-favorite')) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.roiQuickFavorite = '';
+      button.className = 'xp-btn small';
+      if (modern && info.classList.contains('absolute')) {
+        button.style.cssText = 'position:absolute;right:2px;bottom:2px;z-index:1;opacity:.88;border-radius:4px;padding:0 4px;line-height:1.2;';
+      }
+      button.onclick = event => {
+        event.stopPropagation();
+        void toggleWarehouseFavorite(button, info, filter).catch(error => log('warehouse', '快速收藏已停止', error.message));
+      };
+      info.after(button);
+    }
+    const selected = fav.has(row.id);
+    const sig = (selected ? '1|' : '0|') + label;
+    if (favoriteBtnSig.get(button) === sig) return;
+    favoriteBtnSig.set(button, sig);
+    const icon = selected ? '★' : '☆';
+    if (button.textContent !== icon) button.textContent = icon;
+    button.setAttribute('aria-pressed', String(selected));
+    button.style.color = selected ? 'var(--roi-warning)' : '';
+    button.style.background = selected ? 'var(--roi-warn-soft)' : '';
+    button.title = (selected ? '取消收藏' : '加入收藏') + '：' + label.replace(/\s*的物品資訊$/, '');
+    button.setAttribute('aria-label', button.title);
+    }
+
   function refreshWarehouseFavorites(changedRows = null) {
+    pruneLazyLists(favoriteLazyByList);
     if (state.quickFavorites === false) {
+      for (const lazy of favoriteLazyByList.values()) lazy.clear();
+      favoriteLazyByList.clear();
       document.querySelectorAll('[data-roi-quick-favorite]').forEach(button => button.remove());
       return;
     }
@@ -3711,47 +3845,13 @@ try {
       const list = modern || classic?.querySelector(':scope > ul');
       if (!list) continue;
       const selector = ITEM_INFO_SEL;
-      const infos = changedRows && !modern
-        ? [...changedRows].filter(li => li.parentElement === list).flatMap(li => [...li.querySelectorAll(selector)])
-        : list.querySelectorAll(selector);
-      for (const info of infos) {
-        const label = info.getAttribute('aria-label') || '';
-        const fiber = getReactFiber(info);
-        const cached = favoriteRowCache.get(info);
-        let row;
-        if (cached && cached.fiber === fiber && cached.label === label && cached.stored === view.stored) {
-          row = cached.row;
-        } else {
-          row = warehouseFavoriteRow(info);
-          favoriteRowCache.set(info, { fiber, label, stored: view.stored, row });
-        }
-        if (!row?.id) continue;
-        let button = info.nextElementSibling;
-        if (!button?.hasAttribute('data-roi-quick-favorite')) {
-          button = document.createElement('button');
-          button.type = 'button';
-          button.dataset.roiQuickFavorite = '';
-          button.className = 'xp-btn small';
-          if (modern && info.classList.contains('absolute')) {
-            button.style.cssText = 'position:absolute;right:2px;bottom:2px;z-index:1;opacity:.88;border-radius:4px;padding:0 4px;line-height:1.2;';
-          }
-          button.onclick = event => {
-            event.stopPropagation();
-            void toggleWarehouseFavorite(button, info, filter).catch(error => log('warehouse', '快速收藏已停止', error.message));
-          };
-          info.after(button);
-        }
-        const selected = fav.has(row.id);
-        const sig = (selected ? '1|' : '0|') + label;
-        if (favoriteBtnSig.get(button) === sig) continue;
-        favoriteBtnSig.set(button, sig);
-        const icon = selected ? '★' : '☆';
-        if (button.textContent !== icon) button.textContent = icon;
-        button.setAttribute('aria-pressed', String(selected));
-        button.style.color = selected ? 'var(--roi-warning)' : '';
-        button.style.background = selected ? 'var(--roi-warn-soft)' : '';
-        button.title = (selected ? '取消收藏' : '加入收藏') + '：' + label.replace(/\s*的物品資訊$/, '');
-        button.setAttribute('aria-label', button.title);
+      const ctx = { filter, view, modern, fav };
+      if (changedRows && !modern) {
+        for (const li of changedRows) if (li.parentElement === list)
+          for (const info of li.querySelectorAll(selector)) processFavoriteInfo(info, ctx);
+      } else {
+        lazyForList(favoriteLazyByList, list, (info, c) => { if (info.isConnected) processFavoriteInfo(info, c); })
+          .sync(list.querySelectorAll(selector), ctx);
       }
     }
   }
@@ -8021,7 +8121,7 @@ try {
       <div id="ro-fab" role="button" tabindex="0" aria-label="展開P文字冒險Q輔助" style="display:${state.hudMin ? 'flex' : 'none'};width:44px;height:44px;border-radius:50%;background:var(--roi-title);border:1.5px solid var(--roi-frame);color:var(--roi-title-text);align-items:center;justify-content:center;font-size:20px;cursor:move;box-shadow:0 6px 20px var(--roi-shadow);" title="可拖曳移動｜點擊展開">👍🏻</div>
       <div id="ro-hud-card" style="display:${state.hudMin ? 'none' : 'block'};">
         <div id="ro-drag" title="按住可拖曳移動視窗">
-          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.19.12</span>
+          <span style="white-space:nowrap;">🧭 P文字冒險Q 輔助 V1.0.19.13</span>
           <button id="ro-min-btn" type="button" aria-label="收合視窗" title="收合視窗">━</button>
         </div>
         <div class="ro-tabs" role="tablist" aria-label="助手分頁">
@@ -9366,6 +9466,8 @@ try {
       readFiberForUi(() => refreshWarehouse(false, rows));
       lastWarehouseEpoch = refineIdentityEpoch;
       readFiberForUi(refreshWarehouseBoxOpener);
+    } else if (needs('warehouse') && !document.querySelector(WAREHOUSE_GROUP_SEL)) {
+      clearWarehouseLazyRows();
     }
     if ((marketSessionHost && !marketSessionHost.isConnected) ||
         (needs('market') && (legends.some((t) => /的攤位/.test(t)) || mktPanel.isConnected || sellerTools.isConnected || townResultsTable))) readFiberForUi(syncMktMount);
